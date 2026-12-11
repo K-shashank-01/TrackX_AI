@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1310" height="740" viewBox="0 0 1310 740">
+  <rect width="1310" height="740" fill="#0c1525"/>
+  <g fill="#202f42">
+    <path d="M128 66H399V272H128Z M487 66H758V272H487Z M814 66H1257V272H814Z"/>
+    <path d="M128 477H399V684H128Z M487 477H758V684H487Z M814 477H1257V684H814Z"/>
+  </g>
+  <path d="M128 272H1257V477H128Z" fill="#162438"/>
+  <g fill="none" stroke="#a5b7c9" stroke-width="5" stroke-linecap="square" stroke-linejoin="round">
+    <path d="M128 684V66H399V272 M487 272V66H758V272 M814 272V66H1257V684H814V477 M758 477V684H487V477 M399 477V684H128"/>
+    <path d="M128 272H202 M319 272H563 M680 272H864 M944 272H1140 M1220 272H1257"/>
+    <path d="M128 477H202 M319 477H563 M680 477H864 M944 477H1140 M1220 477H1257"/>
+  </g>
+  <g fill="#e4edf5" font-family="Segoe UI,Arial,sans-serif" font-size="25" text-anchor="middle">
+    <text x="264" y="112">Washroom</text><text x="623" y="112">Room 3</text><text x="1035" y="112">AI &amp; ML LAB</text>
+    <text x="264" y="650">Room 1</text><text x="623" y="650">Room 2</text><text x="1035" y="650">VC Hall</text>
+  </g>
+  <g fill="#8ea5ba" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="600" text-anchor="middle" letter-spacing="2"><text x="690" y="390">CORRIDOR</text></g>
+  <g fill="#38bdf8" stroke="#0c1525" stroke-width="4"><circle cx="143" cy="669" r="12"/><circle cx="143" cy="463" r="12"/><circle cx="1242" cy="375" r="12"/></g>
+  <g fill="#bae6fd" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="600"><text x="165" y="674">CAM 1</text><text x="165" y="457">CAM 2</text><text x="1158" y="366">CAM 3</text></g>
+</svg>

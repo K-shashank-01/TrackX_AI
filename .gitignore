@@ -9,5 +9,14 @@ dist/
 .vite/
 
 # Local video assets
-sample-videos/*
+sample-videos/annotated_*.mp4
+sample-videos/tracked_*.mp4
+sample-videos/walking_compare_*.mp4
+sample-videos/observations_*.json
 !sample-videos/.gitkeep
+
+# Local model weights and generated root demo outputs
+/yolo11n.pt
+/output.jpg
+/tracked_output.mp4
+/ai_engine/models/osnet_ain_x1_0_msmt17.onnx

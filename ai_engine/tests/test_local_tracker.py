@@ -107,6 +107,20 @@ class LocalTrackerTests(unittest.TestCase):
 
         self.assertEqual(self.model.track.call_args.kwargs["tracker"], config_path)
 
+    def test_custom_inference_size_is_passed_to_ultralytics(self) -> None:
+        self.model.track.return_value = [tracking_result(None)]
+        tracker = LocalTracker(camera_id="CAM_01")
+
+        tracker.track(self.frame, inference_size=416)
+
+        self.assertEqual(self.model.track.call_args.kwargs["imgsz"], 416)
+
+    def test_rejects_invalid_inference_size(self) -> None:
+        tracker = LocalTracker(camera_id="CAM_01")
+
+        with self.assertRaises(ValueError):
+            tracker.track(self.frame, inference_size=0)
+
     def test_botsort_type_selects_reid_config(self) -> None:
         self.model.track.return_value = [tracking_result(None)]
         tracker = LocalTracker(camera_id="CAM_01", tracker_type="botsort")

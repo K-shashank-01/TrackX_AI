@@ -26,3 +26,45 @@ npm run dev
 
 Open the local URL printed by Vite (normally http://localhost:5173). The backend health endpoint is http://127.0.0.1:8000/.
 Camera entries in `config/cameras.json` are placeholders until their video sources are configured.
+
+## Three-camera recorded playback
+
+The dashboard reads `sample-videos/cam1-new.mp4`, `cam2-new.mp4`, and
+`cam3-new.mp4`. Generate the sampled YOLO/ByteTrack observations and OSNet
+appearance candidates with the AI environment from the project root:
+
+```powershell
+.\.venv\Scripts\python.exe -m ai_engine.analyze_recordings --output sample-videos\three-camera-analysis-dense-reid.json
+```
+
+The command refuses to overwrite an existing analysis. To reprocess the videos,
+move or rename the old analysis first. The local OSNet model described in
+`docs/POC_SHARED_HANDOFF.md` is required. Analysis samples every sixth frame;
+boxes and matches are estimates, not identity verification.
+
+In Three-Camera Playback, enter known recording start offsets, play or pause the
+recordings, and click the person’s box in Camera 1. Only this selected person
+and likely appearance matches can appear on the map. Likely matches are
+automatically linked only when the appearance evidence is sufficiently strong
+and unambiguous; they are not verified identities. Review each appearance
+candidate and confirm only tracks that show the same person. You can also click
+the person's box in Camera 2 or 3, or use the manual track-link controls, after
+verifying it is the same person. Selecting a new person clears prior links.
+The
+resulting playback IDs and links are browser-session state, separate from the
+backend's live Global Track ID registry. Play together starts the recordings
+using the entered offsets. Equal offsets do not prove synchronization.
+
+The included building plan is displayed by default. Calibrate each camera using
+at least four matching ground-plane reference points in the floor-plan panel.
+Without valid calibration, the map intentionally shows no position. When linked
+cameras have valid positions at the same playback instant, the first valid
+camera observation is used for one marker; this is not multi-camera sensor
+fusion. Walls are not automatically interpreted and paths are not guaranteed
+to avoid them. Playback identity links do not persist after a page reload.
+
+The clean-route view simplifies observed samples into straighter segments. For
+the bundled floor plan, dashed links connect gaps using manually configured wall
+and doorway geometry; these are estimates and are not observed movements. An
+uploaded replacement plan has no such geometry, so gaps are left disconnected.
+Use **Show raw trail** to inspect the original sampled history instead.

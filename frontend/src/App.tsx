@@ -1,6 +1,8 @@
 
 import { useEffect, useState } from "react";
 import "./style.css";
+import { FloorPlanTracking } from "./components/FloorPlanTracking";
+import { RecordedPlayback } from "./components/RecordedPlayback";
 
 interface Camera {
   camera_id: string;
@@ -164,6 +166,9 @@ function App() {
             ))
           )}
         </section>
+
+        <RecordedPlayback />
+        <FloorPlanTracking cameras={cameras} recordedPlayback />
 
         <section className="events-panel">
           <div className="section-heading">

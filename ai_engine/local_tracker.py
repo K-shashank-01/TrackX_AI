@@ -50,7 +50,11 @@ class LocalTracker:
         )
         self.model = YOLO(model_path)
 
-    def track(self, frame: np.ndarray) -> list[Track]:
+    def track(
+        self,
+        frame: np.ndarray,
+        inference_size: int = 640,
+    ) -> list[Track]:
         if not isinstance(frame, np.ndarray):
             raise TypeError("frame must be a NumPy image")
         if (
@@ -60,6 +64,12 @@ class LocalTracker:
             or frame.shape[1] == 0
         ):
             raise ValueError("frame must be a non-empty BGR image with three channels")
+        if (
+            isinstance(inference_size, bool)
+            or not isinstance(inference_size, int)
+            or inference_size < 1
+        ):
+            raise ValueError("inference_size must be a positive integer")
 
         results = self.model.track(
             source=frame,
@@ -67,6 +77,7 @@ class LocalTracker:
             tracker=self.tracker_config,
             classes=[0],
             conf=self.confidence_threshold,
+            imgsz=inference_size,
             verbose=False,
         )
         if not results or results[0].boxes is None:

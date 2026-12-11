@@ -89,6 +89,31 @@ class ObservationTests(unittest.TestCase):
             },
         )
 
+    def test_to_dict_serializes_a_valid_appearance_embedding(self) -> None:
+        observation = Observation.from_track(
+            self.track,
+            camera_id="CAM_01",
+            frame_id=150,
+            timestamp_utc=self.timestamp,
+            appearance_embedding=(0.6, 0.8),
+        )
+
+        payload = json.loads(json.dumps(observation.to_dict()))
+
+        self.assertEqual(payload["appearance_embedding"], [0.6, 0.8])
+
+    def test_rejects_invalid_appearance_embeddings(self) -> None:
+        for embedding in ((), (float("nan"),), (float("inf"),), (True, 0.5)):
+            with self.subTest(embedding=embedding):
+                with self.assertRaises(ValueError):
+                    Observation.from_track(
+                        self.track,
+                        camera_id="CAM_01",
+                        frame_id=150,
+                        timestamp_utc=self.timestamp,
+                        appearance_embedding=embedding,
+                    )
+
     def test_default_timestamp_is_utc_iso8601(self) -> None:
         observation = Observation.from_track(
             self.track,

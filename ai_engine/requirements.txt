@@ -3,3 +3,5 @@ opencv-python
 torch
 ultralytics
 lap>=0.5.12
+requests
+onnxruntime
