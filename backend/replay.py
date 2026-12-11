@@ -25,6 +25,7 @@ class ReplaySession:
         self.time_ms = 0
         self.playing = False
         self.anchor = clock()
+        self.timeline_revision = 0
         self._build_history()
 
     def current_time(self):
@@ -47,11 +48,13 @@ class ReplaySession:
             self.time_ms, self.playing = now, False
         elif action == "reset":
             self.time_ms, self.playing = 0, False
+            self.timeline_revision += 1
         elif action == "seek":
             target = command.get("t_ms")
             if isinstance(target, bool) or not isinstance(target, int) or not 0 <= target <= self.manifest["duration_ms"]:
                 raise ReplayError("seek t_ms must be an integer within the replay duration")
             self.time_ms, self.anchor = target, self.clock()
+            self.timeline_revision += 1
             if target == self.manifest["duration_ms"]:
                 self.playing = False
         else:
@@ -145,7 +148,7 @@ class ReplaySession:
         participants = self.states[bisect_right(self.state_times, now) - 1]
         return {"schema_version": 1, "type": "floor_state", "session_id": self.manifest["session_id"],
                 "t_ms": now, "mode": "replay", "identity_mode": self.manifest["identity_mode"],
-                "playing": self.playing, "participants": participants}
+                "playing": self.playing, "timeline_revision": self.timeline_revision, "participants": participants}
 
 
 def project(calibration, bbox):

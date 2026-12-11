@@ -59,6 +59,17 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(session.snapshot()["t_ms"], 5000)
         self.assertFalse(session.playing)
 
+    def test_timeline_revision_signals_seek_and_reset_to_reconnecting_clients(self):
+        session = load_session(self.path / "manifest.json")
+        self.assertEqual(session.snapshot()["timeline_revision"], 0)
+        self.assertEqual(session.command({"type": "play"})["timeline_revision"], 0)
+        self.assertEqual(session.command({"type": "seek", "t_ms": 1000})["timeline_revision"], 1)
+        self.assertEqual(session.snapshot()["timeline_revision"], 1)
+        self.assertEqual(session.command({"type": "reset"})["timeline_revision"], 2)
+        with self.assertRaises(ReplayError):
+            session.command({"type": "seek", "t_ms": -1})
+        self.assertEqual(session.snapshot()["timeline_revision"], 2)
+
     def test_lost_state_retains_only_last_confirmed_position_and_seek_rebuilds(self):
         session = load_session(self.path / "manifest.json")
         lost = session.command({"type": "seek", "t_ms": 3000})["participants"][0]

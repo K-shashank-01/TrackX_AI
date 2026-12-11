@@ -83,6 +83,10 @@ receive an explicit error. Seek preserves play/pause state, rejects values
 outside the session, and recomputes state without retained trails. Reset pauses
 and returns to zero. Reconnect receives the current authoritative snapshot;
 server restart resets the session. Clients should clear trails on seek/reset.
+Each snapshot includes `timeline_revision`, incremented on every successful
+seek or reset. All clients should clear trails when this value changes, even if
+another client issued the command. It is in-memory and resets on server restart;
+on any reconnect, clear local trails before applying the initial snapshot.
 
 Positions are projected from box bottom centres only for confirmed links and
 validated metric calibrations. Missing, stale, outside-bounds or outside
