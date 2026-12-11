@@ -92,5 +92,30 @@ recomputed from observations for deterministic seek and reconnect; smoothing
 does not establish identity. Validate thresholds, stationary jitter and delay
 against real recordings before using them in the demonstration.
 
+## Measuring spatial accuracy
+
+The following commands read private JSON inputs and print reports; they do not
+create ground truth or prove that a participant was stationary:
+
+```powershell
+.\backend\.venv\Scripts\python.exe -B -m backend.spatial_metrics calibration C:\private\calibration.json
+.\backend\.venv\Scripts\python.exe -B -m backend.spatial_metrics jitter C:\private\stationary.json
+```
+
+For calibration, provide `homography`, original `image_size`, and independent
+`held_out_points` in the format shown above. The report includes all Euclidean
+errors, median and maximum in metres, and comparison with the proposed 0.30 m
+median target. The operator must ensure the held-out measurements were never
+used for fitting. A valid report is printed even if the target fails.
+
+For jitter, provide `{"samples":[{"t_ms":0,"x_m":1.0,"y_m":2.0},
+{"t_ms":100,"x_m":1.02,"y_m":2.01}]}` using a separately verified stationary
+interval. This example is **synthetic**. The tool reports RMS 2-D displacement
+around the sample mean against the proposed 0.10 m target. Use actual distinct
+observation times rather than repeated 200 ms WebSocket snapshots, and record
+the interval and smoothing setting with the result. Jitter alone does not measure
+absolute accuracy or smoothing delay; assess delay using an independent motion
+reference. A target comparison is not a substitute for a representative sample.
+
 Tests: install `httpx` in the backend environment for FastAPI's test client,
 then run `.\backend\.venv\Scripts\python.exe -B -m unittest discover -s backend -t . -v`.
