@@ -128,6 +128,25 @@ class MultiCameraProcessorTests(unittest.TestCase):
         )
         self.assertIsNot(created_trackers[0], created_trackers[1])
 
+    def test_five_cameras_use_independent_trackers(self) -> None:
+        camera_ids = [f"CAM_0{i}" for i in range(1, 6)]
+        trackers = [Mock(camera_id=camera_id) for camera_id in camera_ids]
+        created_trackers = []
+
+        def process_with_tracker(processor, *_paths):
+            created_trackers.append(processor._get_tracker())
+            return self.report(processor.camera_id)
+
+        with patch("ai_engine.video_processor.LocalTracker", side_effect=trackers):
+            with patch.object(VideoProcessor, "process_video", autospec=True, side_effect=process_with_tracker):
+                reports = MultiCameraProcessor(recording_start_timestamp_utc=self.start).process(
+                    [self.job(camera_id) for camera_id in camera_ids]
+                )
+
+        self.assertEqual(set(reports), set(camera_ids))
+        self.assertEqual(created_trackers, trackers)
+        self.assertEqual(len({id(tracker) for tracker in created_trackers}), 5)
+
     def test_per_camera_recording_start_overrides_common_start(self) -> None:
         camera_one_processor = Mock()
         camera_two_processor = Mock()

@@ -21,7 +21,7 @@ from ai_engine.observation import (
 from ai_engine.visualizer import draw_detections
 
 
-CAMERA_IDS = ("CAM_01", "CAM_02", "CAM_03", "CAM_04")
+CAMERA_IDS = ("CAM_01", "CAM_02", "CAM_03", "CAM_04", "CAM_05")
 
 
 @dataclass(frozen=True)

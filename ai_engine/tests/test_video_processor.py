@@ -278,8 +278,9 @@ class VideoProcessorTests(unittest.TestCase):
         self.assertEqual(report.processing_status, "completed")
 
     def test_rejects_camera_ids_outside_configured_set(self) -> None:
-        self.assertEqual(CAMERA_IDS, ("CAM_01", "CAM_02", "CAM_03", "CAM_04"))
-        for camera_id in ("CAM_00", "CAM_05", ""):
+        self.assertEqual(CAMERA_IDS, ("CAM_01", "CAM_02", "CAM_03", "CAM_04", "CAM_05"))
+        self.assertEqual(VideoProcessor(camera_id="CAM_05").camera_id, "CAM_05")
+        for camera_id in ("CAM_00", "CAM_06", ""):
             with self.subTest(camera_id=camera_id):
                 with self.assertRaises(ValueError):
                     VideoProcessor(camera_id=camera_id)
