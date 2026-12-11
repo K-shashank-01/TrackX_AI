@@ -57,6 +57,10 @@ export function RecordedPlayback() {
   const nextParticipantNumber = useRef(1);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [analysisStatus, setAnalysisStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [recordingAvailability, setRecordingAvailability] = useState<Record<string, boolean>>({});
+  const [recordingManifestStatus, setRecordingManifestStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [analysisConfirmed, setAnalysisConfirmed] = useState<Record<string, boolean>>({});
+  const [uploadingCamera, setUploadingCamera] = useState<string | null>(null);
   const [offsets, setOffsets] = useState(Array(cameras.length).fill(0) as number[]);
   const [mediaDurations, setMediaDurations] = useState(Array(cameras.length).fill(0) as number[]);
   const [videoRetryKey, setVideoRetryKey] = useState(0);
@@ -81,6 +85,61 @@ export function RecordedPlayback() {
     window.dispatchEvent(new CustomEvent("recorded-tracking-reset"));
   }, []);
 
+  const loadRecordingManifest = useCallback(async () => {
+    try {
+      const response = await fetch(`${API}/api/recordings/manifest`);
+      if (!response.ok) {
+        throw new Error(`Recording list request failed (${response.status}).`);
+      }
+      const payload: { recordings: { camera_id: string; available: boolean }[] } = await response.json();
+      setRecordingAvailability(
+        Object.fromEntries(payload.recordings.map(({ camera_id, available }) => [camera_id, available])),
+      );
+      setRecordingManifestStatus("ready");
+    } catch (error) {
+      setRecordingManifestStatus("error");
+      setMessage(error instanceof Error ? error.message : "Unable to load recording list.");
+    }
+  }, []);
+
+  const uploadRecording = async (camera: string, file: File) => {
+    if (!file.name.toLowerCase().endsWith(".mp4") || (file.type && file.type !== "video/mp4")) {
+      setMessage("Choose an MP4 video for this camera.");
+      return;
+    }
+
+    setUploadingCamera(camera);
+    setCameraErrors((current) => {
+      const next = { ...current };
+      delete next[camera];
+      return next;
+    });
+    try {
+      const response = await fetch(`${API}/api/recordings/${camera}`, {
+        method: "PUT",
+        headers: { "Content-Type": "video/mp4" },
+        body: file,
+      });
+      if (!response.ok) {
+        const payload: { detail?: string } = await response.json();
+        throw new Error(payload.detail || `Video upload failed (${response.status}).`);
+      }
+      setRecordingAvailability((current) => ({ ...current, [camera]: true }));
+      setAnalysisConfirmed((current) => ({ ...current, [camera]: false }));
+      setMediaDurations((current) => current.map((duration, index) => (
+        cameras[index] === camera ? 0 : duration
+      )));
+      setVideoRetryKey((key) => key + 1);
+      setMessage(`${file.name} uploaded locally for ${camera}.`);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Video upload failed.";
+      setCameraErrors((current) => ({ ...current, [camera]: detail }));
+      setMessage(`Could not upload video for ${camera}: ${detail}`);
+    } finally {
+      setUploadingCamera(null);
+    }
+  };
+
   const loadAnalysis = useCallback(async () => {
     setAnalysisStatus("loading");
     try {
@@ -102,6 +161,10 @@ export function RecordedPlayback() {
   useEffect(() => {
     void loadAnalysis();
   }, [loadAnalysis]);
+
+  useEffect(() => {
+    void loadRecordingManifest();
+  }, [loadRecordingManifest]);
 
   const pause = () => {
     setPlaying(false);
@@ -186,7 +249,7 @@ export function RecordedPlayback() {
         );
         current[camera].forEach((sample) => {
           const key = trackKey(camera, sample.local_track_id);
-          if (selectedTrack && selectedRecordId && isSelectedTrack(selectedTrack, links, key)) {
+          if (selectedTrack && selectedRecordId && analysisConfirmed[camera] && isSelectedTrack(selectedTrack, links, key)) {
             observations.push({
               camera_id: camera,
               bbox_xyxy: sample.bbox,
@@ -250,7 +313,7 @@ export function RecordedPlayback() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [analysis, links, selectedRecordId, selectedTrack]);
+  }, [analysis, analysisConfirmed, links, selectedRecordId, selectedTrack]);
 
   const seek = (value: number) => {
     pause();
@@ -317,6 +380,7 @@ export function RecordedPlayback() {
     setPlaybackTime(0);
     setCameraErrors({});
     setMediaDurations(Array(cameras.length).fill(0));
+    void loadRecordingManifest();
     setVideoRetryKey((key) => key + 1);
     clearMapHistory();
     setMessage("Reloaded camera sources. Waiting for each recording status.");
@@ -414,10 +478,14 @@ export function RecordedPlayback() {
               <div className="recording-camera-heading">
                 <strong>{camera}</strong>
                 <span className={cameraError ? "camera-state camera-state--error" : "camera-state"}>
-                  {cameraError ? "ERROR" : data ? "REPLAY SOURCE" : "NOT CONFIGURED"}
+                  {cameraError
+                    ? "ERROR"
+                    : recordingAvailability[camera]
+                      ? data && analysisConfirmed[camera] ? "ANALYSIS MATCHED" : data ? "VERIFY ANALYSIS" : "VIDEO ONLY"
+                      : "VIDEO MISSING"}
                 </span>
               </div>
-              {data ? (
+              {recordingAvailability[camera] ? (
                 <div className="camera-video-stage">
                   <video
                     key={`${camera}-${videoRetryKey}`}
@@ -447,7 +515,7 @@ export function RecordedPlayback() {
                       }));
                     }}
                   />
-                  {currentSamples.map((sample) => {
+                  {data && analysisConfirmed[camera] && currentSamples.map((sample) => {
                     const key = trackKey(camera, sample.local_track_id);
                     const matched = selectedTrack !== null && isSelectedTrack(selectedTrack, links, key);
                     return (
@@ -472,10 +540,45 @@ export function RecordedPlayback() {
                 </div>
               ) : (
                 <div className="camera-source-unavailable">
-                  {analysisStatus === "loading"
-                    ? "Loading replay manifest…"
-                    : "No video or observation source is configured for this camera."}
+                  {recordingManifestStatus === "loading"
+                    ? "Checking local recordings…"
+                    : recordingManifestStatus === "error"
+                      ? "Could not check recordings. Retry the camera sources."
+                      : "No video uploaded for this camera yet."}
                 </div>
+              )}
+              <label className="recording-upload">
+                {uploadingCamera === camera ? "Uploading…" : "Add MP4 video"}
+                <input
+                  type="file"
+                  accept="video/mp4,.mp4"
+                  disabled={uploadingCamera !== null}
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    if (file) void uploadRecording(camera, file);
+                    event.currentTarget.value = "";
+                  }}
+                />
+              </label>
+              {recordingAvailability[camera] && data && (
+                <label className="analysis-match-control">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(analysisConfirmed[camera])}
+                    onChange={(event) => {
+                      setAnalysisConfirmed((current) => ({ ...current, [camera]: event.currentTarget.checked }));
+                      clearMapHistory();
+                    }}
+                  />
+                  I verified this video matches the loaded detections
+                </label>
+              )}
+              {recordingAvailability[camera] && !analysisConfirmed[camera] && (
+                <p className="recording-analysis-note">
+                  {data
+                    ? "Existing detections stay hidden until you verify they match this video."
+                    : "Video only — no matching detection analysis is loaded."}
+                </p>
               )}
               <label className="recording-offset">
                 Recording start offset (seconds)

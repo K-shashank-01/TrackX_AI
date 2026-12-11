@@ -29,9 +29,16 @@ Camera entries in `config/cameras.json` are placeholders until their video sourc
 
 ## Recorded playback
 
-The dashboard reads `sample-videos/cam1-new.mp4`, `cam2-new.mp4`, and
-`cam3-new.mp4`. Generate the sampled YOLO/ByteTrack observations and OSNet
-appearance candidates with the AI environment from the project root:
+In Recorded Camera Replay, use **Add MP4 video** on a camera slot to upload a
+local MP4 to the local backend. The backend stores files as
+`sample-videos/cam1-new.mp4` through `cam5-new.mp4`; these recordings are
+ignored by Git. Uploads are limited to 2 GB each. Video for cameras without
+matching analysis is shown as video only; it does not create detections or
+participant tracks. For cameras with existing analysis, detections stay hidden
+until you confirm that the uploaded video matches the analyzed recording.
+
+Generate sampled YOLO/ByteTrack observations and OSNet appearance candidates
+with the AI environment from the project root:
 
 ```powershell
 .\.venv\Scripts\python.exe -m ai_engine.analyze_recordings --output sample-videos\three-camera-analysis-dense-reid.json
@@ -42,14 +49,13 @@ move or rename the old analysis first. The local OSNet model described in
 `docs/POC_SHARED_HANDOFF.md` is required. Analysis samples every sixth frame;
 boxes and matches are estimates, not identity verification.
 
-The replay UI provides five camera slots and a shared offset-aware clock, but
-the current analysis and backend recording endpoint only define three camera
-sources. Unconfigured slots and missing local recordings are reported as
-unavailable; no footage or trajectories are synthesized. Local video files in
-`sample-videos/` are ignored by Git and must be shared through authorized
-storage. The floor-plan service currently maps to image-relative coordinates
-from 0 to 1000, not measured metres, so it cannot support claims of metric
-accuracy without a backend contract and physical calibration.
+The replay UI provides five camera slots and a shared offset-aware clock. The
+included analysis currently covers only three cameras. Missing local recordings
+can be added through the dashboard; no footage or trajectories are synthesized.
+Keep recordings in local/private storage and do not commit them. The floor-plan
+service currently maps to image-relative coordinates from 0 to 1000, not
+measured metres, so it cannot support claims of metric accuracy without a
+backend contract and physical calibration.
 
 In Recorded Camera Replay, enter known recording start offsets, play or pause the
 recordings, and click the person’s box in Camera 1. Only this selected person

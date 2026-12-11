@@ -2,9 +2,11 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 import json
+import os
+import tempfile
 from pydantic import BaseModel
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -45,6 +47,9 @@ app.add_middleware(
 active_tracks = {}
 track_history = defaultdict(list)
 selected_track = None
+RECORDINGS_DIR = Path(__file__).resolve().parent.parent / "sample-videos"
+RECORDING_CAMERA_IDS = tuple(f"CAM_0{index}" for index in range(1, 6))
+MAX_RECORDING_BYTES = 2 * 1024 * 1024 * 1024
 
 
 class PlaybackObservation(BaseModel):
@@ -53,12 +58,79 @@ class PlaybackObservation(BaseModel):
     global_track_id: str
 
 
+def recording_path(camera_id: str) -> Path:
+    if camera_id not in RECORDING_CAMERA_IDS:
+        raise HTTPException(status_code=404, detail="Unknown recording camera")
+    camera_number = int(camera_id[-2:])
+    return RECORDINGS_DIR / f"cam{camera_number}-new.mp4"
+
+
 @app.get("/api/recordings/analysis")
 def recording_analysis():
-    path = Path(__file__).resolve().parent.parent / "sample-videos" / "three-camera-analysis-dense-reid.json"
+    path = RECORDINGS_DIR / "three-camera-analysis-dense-reid.json"
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Recording analysis has not been generated")
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+@app.get("/api/recordings/manifest")
+def recordings_manifest():
+    return {
+        "recordings": [
+            {"camera_id": camera_id, "available": recording_path(camera_id).is_file()}
+            for camera_id in RECORDING_CAMERA_IDS
+        ]
+    }
+
+
+@app.put("/api/recordings/{camera_id}")
+async def upload_recording(camera_id: str, request: Request):
+    destination = recording_path(camera_id)
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "video/mp4":
+        raise HTTPException(status_code=415, detail="Upload an MP4 video (video/mp4)")
+
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_RECORDING_BYTES:
+                raise HTTPException(status_code=413, detail="Video exceeds the 2 GB upload limit")
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header") from error
+
+    RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+    file_descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{camera_id}-", suffix=".upload", dir=RECORDINGS_DIR
+    )
+    temporary_path = Path(temporary_name)
+    total_bytes = 0
+    header = bytearray()
+    uploaded = False
+
+    try:
+        with os.fdopen(file_descriptor, "wb") as temporary_file:
+            async for chunk in request.stream():
+                total_bytes += len(chunk)
+                if total_bytes > MAX_RECORDING_BYTES:
+                    raise HTTPException(status_code=413, detail="Video exceeds the 2 GB upload limit")
+                if len(header) < 12:
+                    header.extend(chunk[:12 - len(header)])
+                temporary_file.write(chunk)
+
+        if len(header) < 12 or header[4:8] != b"ftyp":
+            raise HTTPException(status_code=415, detail="The uploaded file is not a valid MP4 container")
+
+        os.replace(temporary_path, destination)
+        uploaded = True
+    finally:
+        if not uploaded and temporary_path.exists():
+            temporary_path.unlink()
+
+    return {
+        "camera_id": camera_id,
+        "available": True,
+        "size_bytes": total_bytes,
+    }
 
 
 @app.post("/api/recordings/positions")
@@ -75,9 +147,8 @@ def recording_positions(observations: list[PlaybackObservation]):
 
 @app.get("/api/recordings/{camera_id}")
 def get_recording(camera_id: str):
-    files = {f"CAM_0{i}": Path(__file__).resolve().parent.parent / "sample-videos" / f"cam{i}-new.mp4" for i in range(1, 4)}
-    path = files.get(camera_id)
-    if path is None or not path.is_file():
+    path = recording_path(camera_id)
+    if not path.is_file():
         raise HTTPException(status_code=404, detail="Recording not found")
     return FileResponse(path, media_type="video/mp4")
 

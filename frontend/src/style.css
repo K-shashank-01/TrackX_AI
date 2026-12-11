@@ -135,6 +135,11 @@ body {
 .camera-source-unavailable { display: grid; min-height: 120px; place-items: center; padding: 12px; color: #94a3b8; background: #080e1a; text-align: center; font-size: 11px; }
 .recording-offset { display: flex; flex-direction: column; gap: 5px; margin-top: 9px; color: #94a3b8; font-size: 10px; }
 .recording-offset input { width: 100%; padding: 6px; color: #e5e7eb; background: #111a2c; border: 1px solid #334155; border-radius: 4px; }
+.recording-upload { display: inline-block; margin-top: 9px; padding: 7px 9px; color: #e5e7eb; background: #26334a; border: 1px solid #475569; border-radius: 5px; cursor: pointer; font-size: 11px; }
+.recording-upload input { display: none; }
+.analysis-match-control { display: flex; align-items: flex-start; gap: 6px; margin-top: 9px; color: #cbd5e1; font-size: 10px; }
+.analysis-match-control input { margin: 0; accent-color: #60a5fa; }
+.recording-analysis-note { margin: 7px 0 0; color: #fcd34d; font-size: 10px; }
 .shared-playback-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: center; margin-top: 16px; padding: 12px; background: #080e1a; border: 1px solid #26334a; border-radius: 8px; }
 .playback-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .shared-time-control { display: grid; grid-template-columns: 1fr auto; gap: 5px 10px; align-items: center; color: #cbd5e1; font-size: 11px; }
