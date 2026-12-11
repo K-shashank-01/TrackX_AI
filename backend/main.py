@@ -2,6 +2,8 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 import json
+import asyncio
+import os
 from pydantic import BaseModel
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -21,6 +23,7 @@ from backend.models import (
     TrackSelection,
 )
 from backend.track_registry import track_registry
+from backend.replay import load_session, ReplayError
 
 
 app = FastAPI(
@@ -45,6 +48,70 @@ app.add_middleware(
 active_tracks = {}
 track_history = defaultdict(list)
 selected_track = None
+replay_session = None
+replay_error = None
+
+
+@app.on_event("startup")
+def load_replay():
+    global replay_session, replay_error
+    replay_session, replay_error = None, None
+    path = os.environ.get("TRACKVISION_REPLAY_MANIFEST")
+    if path:
+        try:
+            replay_session = load_session(path)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            replay_error = str(error)
+
+
+@app.get("/health")
+def replay_health():
+    return {"status": "ready" if replay_session else "not_ready", "version": app.version,
+            "replay_configured": replay_session is not None, "error": replay_error}
+
+
+def require_replay():
+    if replay_session is None:
+        raise HTTPException(status_code=503, detail="Replay is not configured or failed validation")
+    return replay_session
+
+
+@app.get("/floorplan")
+def replay_floorplan():
+    return require_replay().manifest.get("floorplan", {})
+
+
+@app.get("/manifest")
+def replay_manifest():
+    manifest = require_replay().manifest
+    return {"schema_version": 1, "session_id": manifest["session_id"],
+            "duration_ms": manifest["duration_ms"], "identity_mode": manifest["identity_mode"],
+            "cameras": [{key: camera[key] for key in ("camera_id", "video_url", "offset_ms", "image_size", "duration_ms") if key in camera}
+                        for camera in manifest["cameras"]]}
+
+
+@app.websocket("/ws/replay")
+async def replay_socket(websocket: WebSocket):
+    await websocket.accept()
+    if replay_session is None:
+        await websocket.send_json({"type": "error", "message": "Replay is not configured or failed validation"})
+        await websocket.close(code=1013)
+        return
+    await websocket.send_json(replay_session.snapshot())
+    try:
+        while True:
+            try:
+                raw = await asyncio.wait_for(websocket.receive_text(), timeout=0.2)
+                try:
+                    command = json.loads(raw)
+                    snapshot = replay_session.command(command)
+                    await websocket.send_json(snapshot)
+                except (ValueError, TypeError) as error:
+                    await websocket.send_json({"type": "error", "message": str(error)})
+            except asyncio.TimeoutError:
+                await websocket.send_json(replay_session.snapshot())
+    except WebSocketDisconnect:
+        pass
 
 
 class PlaybackObservation(BaseModel):
