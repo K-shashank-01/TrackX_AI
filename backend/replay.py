@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 import time
 from bisect import bisect_right
 from collections import deque
@@ -190,12 +191,22 @@ def load_session(manifest_path):
     if type(manifest.get("smoothing_samples", 1)) is not int or not 1 <= manifest.get("smoothing_samples", 1) <= 10:
         raise ReplayError("smoothing_samples must be an integer from 1 to 10")
     cameras = {c["camera_id"]: c for c in manifest["cameras"]}
-    if len(cameras) != len(manifest["cameras"]) or not cameras:
+    if len(cameras) != len(manifest["cameras"]) or not cameras or any(
+        not isinstance(camera_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", camera_id)
+        for camera_id in cameras
+    ):
         raise ReplayError("camera IDs must be unique and nonempty")
+    video_paths = {}
     for camera in cameras.values():
         if type(camera.get("offset_ms")) is not int:
             raise ReplayError("camera offset_ms must be an integer")
-        if type(camera.get("duration_ms")) is not int or camera["duration_ms"] <= 0 or not camera.get("video_url"):
+        video_file = camera.pop("video_file", None)
+        if video_file is not None:
+            if not isinstance(video_file, str) or not video_file.strip():
+                raise ReplayError("video_file must be a nonempty path")
+            video_paths[camera["camera_id"]] = (path.parent / video_file).resolve()
+            camera["video_url"] = f"/replay/videos/{camera['camera_id']}"
+        if type(camera.get("duration_ms")) is not int or camera["duration_ms"] <= 0 or not isinstance(camera.get("video_url"), str) or not camera["video_url"]:
             raise ReplayError("camera duration and video URL are required")
         size = camera.get("image_size")
         if not isinstance(size, list) or len(size) != 2 or any(type(n) is not int or n <= 0 for n in size):
@@ -239,4 +250,6 @@ def load_session(manifest_path):
             frame["shared_t_ms"] = t
             frames.append(frame)
     frames.sort(key=lambda f: f["shared_t_ms"])
-    return ReplaySession(manifest, frames)
+    session = ReplaySession(manifest, frames)
+    session.video_paths = video_paths
+    return session

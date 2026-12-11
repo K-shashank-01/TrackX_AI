@@ -64,9 +64,14 @@ participant. Unlinked observations do not create participant records.
 
 `GET /floorplan` returns the manifest's metric geometry. `GET /manifest` exposes
 only session metadata and camera video URLs, dimensions, durations and offsets.
-The recordings endpoint currently only serves the existing CAM_01–CAM_03 file
-names; supply working video URLs for other cameras through the team's agreed
-media hosting arrangement. This service does not create those files.
+For local files, set each camera's `video_file` to its private path, absolute or
+relative to the manifest directory. The public manifest then advertises
+`/replay/videos/{camera_id}` without exposing the file path. The endpoint serves
+only explicitly configured camera files and supports byte ranges for seeking.
+Missing files return 404 without stopping other cameras. Alternatively, omit
+`video_file` and provide a `video_url` hosted elsewhere. Camera IDs may contain
+only letters, digits, underscores and hyphens. The old three-camera recording
+endpoint remains available. This service does not create recordings.
 
 ## WebSocket behavior
 

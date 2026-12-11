@@ -90,6 +90,14 @@ def replay_manifest():
                         for camera in manifest["cameras"]]}
 
 
+@app.get("/replay/videos/{camera_id}")
+def replay_video(camera_id: str):
+    path = require_replay().video_paths.get(camera_id)
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="Recording unavailable")
+    return FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
 @app.websocket("/ws/replay")
 async def replay_socket(websocket: WebSocket):
     await websocket.accept()

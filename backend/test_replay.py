@@ -104,6 +104,29 @@ class ReplayTests(unittest.TestCase):
                 with client.websocket_connect("/ws/replay") as socket:
                     self.assertEqual(socket.receive_json()["t_ms"], 1000)
 
+    def test_private_video_paths_and_ranges_for_five_cameras(self):
+        for i, camera in enumerate(self.manifest["cameras"], 1):
+            camera["video_file"] = f"camera{i}.mp4"
+        for i in range(3, 6):
+            self.manifest["cameras"].append({"camera_id": f"CAM_0{i+1}", "video_file": f"camera{i}.mp4",
+                                            "duration_ms": 4000, "offset_ms": 0, "image_size": [100, 100]})
+        for i in range(1, 5):
+            (self.path / f"camera{i}.mp4").write_bytes(b"synthetic-video-bytes")
+        self.write_input()
+        with patch.dict("os.environ", {"TRACKVISION_REPLAY_MANIFEST": str(self.path / "manifest.json")}):
+            with TestClient(app) as client:
+                cameras = client.get("/manifest").json()["cameras"]
+                self.assertEqual(len(cameras), 5)
+                self.assertTrue(all("video_file" not in camera for camera in cameras))
+                self.assertEqual(cameras[0]["video_url"], "/replay/videos/CAM_02")
+                response = client.get(cameras[0]["video_url"], headers={"Range": "bytes=0-8"})
+                self.assertEqual(response.status_code, 206)
+                self.assertEqual(response.content, b"synthetic")
+                self.assertEqual(response.headers["content-type"], "video/mp4")
+                self.assertEqual(client.get("/replay/videos/CAM_06").status_code, 404)
+                self.assertEqual(client.get("/replay/videos/UNKNOWN").status_code, 404)
+                self.assertEqual(client.get("/health").json()["status"], "ready")
+
 
 if __name__ == "__main__":
     unittest.main()
