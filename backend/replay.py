@@ -190,6 +190,9 @@ def load_session(manifest_path):
         raise ReplayError("stale_after_ms must be a non-negative integer")
     if type(manifest.get("smoothing_samples", 1)) is not int or not 1 <= manifest.get("smoothing_samples", 1) <= 10:
         raise ReplayError("smoothing_samples must be an integer from 1 to 10")
+    tolerance = manifest.get("overlap_tolerance_m", 0.5)
+    if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)) or not math.isfinite(tolerance) or tolerance <= 0:
+        raise ReplayError("overlap_tolerance_m must be a positive finite number")
     cameras = {c["camera_id"]: c for c in manifest["cameras"]}
     if len(cameras) != len(manifest["cameras"]) or not cameras or any(
         not isinstance(camera_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", camera_id)
@@ -222,7 +225,7 @@ def load_session(manifest_path):
         seen_ids.add(person["id"])
         for link in person["tracks"]:
             key = (link["camera_id"], link["local_track_id"])
-            if key[0] not in cameras or key in seen_tracks:
+            if key[0] not in cameras or type(key[1]) is not int or key[1] < 0 or key in seen_tracks:
                 raise ReplayError("unknown or multiply assigned track")
             seen_tracks.add(key)
     frames, last = [], {}
@@ -243,10 +246,16 @@ def load_session(manifest_path):
             if t < prior[0] or frame_id <= prior[1]:
                 raise ReplayError(f"non-monotonic frame on line {line_no}")
             last[frame["camera_id"]] = (t, frame_id)
+            if not isinstance(frame.get("detections"), list):
+                raise ReplayError(f"detections must be a list on line {line_no}")
+            frame_track_ids = set()
             for det in frame["detections"]:
                 box = det["bbox_xyxy"]
-                if type(det.get("local_track_id")) is not int or len(box) != 4 or not all(math.isfinite(v) for v in box) or not (0 <= box[0] < box[2] <= camera["image_size"][0] and 0 <= box[1] < box[3] <= camera["image_size"][1]) or not 0 <= det["confidence"] <= 1:
+                track_id = det.get("local_track_id")
+                confidence = det.get("confidence")
+                if type(track_id) is not int or track_id < 0 or track_id in frame_track_ids or not isinstance(box, list) or len(box) != 4 or not all(type(v) in (int, float) and math.isfinite(v) for v in box) or not (0 <= box[0] < box[2] <= camera["image_size"][0] and 0 <= box[1] < box[3] <= camera["image_size"][1]) or type(confidence) not in (int, float) or not math.isfinite(confidence) or not 0 <= confidence <= 1:
                     raise ReplayError(f"invalid detection on line {line_no}")
+                frame_track_ids.add(track_id)
             frame["shared_t_ms"] = t
             frames.append(frame)
     frames.sort(key=lambda f: f["shared_t_ms"])

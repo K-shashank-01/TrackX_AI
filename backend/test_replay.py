@@ -90,6 +90,17 @@ class ReplayTests(unittest.TestCase):
         with self.assertRaises(ReplayError):
             load_session(self.path / "manifest.json")
 
+    def test_rejects_duplicate_tracks_and_invalid_overlap_threshold(self):
+        self.frames[0]["detections"].append(dict(self.frames[0]["detections"][0]))
+        self.write_input()
+        with self.assertRaises(ReplayError):
+            load_session(self.path / "manifest.json")
+        self.frames[0]["detections"].pop()
+        self.manifest["overlap_tolerance_m"] = -1
+        self.write_input()
+        with self.assertRaises(ReplayError):
+            load_session(self.path / "manifest.json")
+
     def test_routes_and_socket_reconnect(self):
         with patch.dict("os.environ", {"TRACKVISION_REPLAY_MANIFEST": str(self.path / "manifest.json")}):
             with TestClient(app) as client:
