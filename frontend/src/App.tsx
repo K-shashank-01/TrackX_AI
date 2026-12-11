@@ -94,13 +94,12 @@ function App() {
         <section className="welcome">
           <div>
             <p className="eyebrow">SURVEILLANCE OVERVIEW</p>
-            <h2>Live Monitoring Dashboard</h2>
+            <h2>Replay and Monitoring Dashboard</h2>
             <p>
-              Monitor camera feeds and track movement across connected
-              locations.
+              Review recorded camera footage and backend tracking status.
             </p>
           </div>
-          <span className="live-label">● LIVE MONITORING</span>
+          <span className="live-label">RECORDED REPLAY POC</span>
         </section>
 
         {error && (

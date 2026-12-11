@@ -27,7 +27,7 @@ npm run dev
 Open the local URL printed by Vite (normally http://localhost:5173). The backend health endpoint is http://127.0.0.1:8000/.
 Camera entries in `config/cameras.json` are placeholders until their video sources are configured.
 
-## Three-camera recorded playback
+## Recorded playback
 
 The dashboard reads `sample-videos/cam1-new.mp4`, `cam2-new.mp4`, and
 `cam3-new.mp4`. Generate the sampled YOLO/ByteTrack observations and OSNet
@@ -42,7 +42,16 @@ move or rename the old analysis first. The local OSNet model described in
 `docs/POC_SHARED_HANDOFF.md` is required. Analysis samples every sixth frame;
 boxes and matches are estimates, not identity verification.
 
-In Three-Camera Playback, enter known recording start offsets, play or pause the
+The replay UI provides five camera slots and a shared offset-aware clock, but
+the current analysis and backend recording endpoint only define three camera
+sources. Unconfigured slots and missing local recordings are reported as
+unavailable; no footage or trajectories are synthesized. Local video files in
+`sample-videos/` are ignored by Git and must be shared through authorized
+storage. The floor-plan service currently maps to image-relative coordinates
+from 0 to 1000, not measured metres, so it cannot support claims of metric
+accuracy without a backend contract and physical calibration.
+
+In Recorded Camera Replay, enter known recording start offsets, play or pause the
 recordings, and click the person’s box in Camera 1. Only this selected person
 and likely appearance matches can appear on the map. Likely matches are
 automatically linked only when the appearance evidence is sufficiently strong

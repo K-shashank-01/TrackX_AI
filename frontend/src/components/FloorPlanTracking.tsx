@@ -17,7 +17,7 @@ export function FloorPlanTracking({ cameras, recordedPlayback = false }: { camer
   const [trails, setTrails] = useState<Record<string, Position[]>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showTrails, setShowTrails] = useState(true);
-  const [routeMode, setRouteMode] = useState<"presentation" | "clean" | "raw">(recordedPlayback ? "presentation" : "clean");
+  const [routeMode, setRouteMode] = useState<"presentation" | "clean" | "raw">(recordedPlayback ? "raw" : "clean");
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [calibrationCamera, setCalibrationCamera] = useState("");
@@ -51,16 +51,22 @@ export function FloorPlanTracking({ cameras, recordedPlayback = false }: { camer
   useEffect(() => {
     const reset = () => { setPositions({}); setTrails({}); setSelectedId(null); previousVisible.current = new Set(); };
     const update = (raw: Event) => {
-      const { positions: items, observedIds } = (raw as CustomEvent<{ positions: Position[]; observedIds: string[] }>).detail;
-      const now = Date.now();
+      const { positions: items, observedIds, playbackTime } = (raw as CustomEvent<{ positions: Position[]; observedIds: string[]; playbackTime: number }>).detail;
+      const now = playbackTime;
       const present = new Set(items.map((position) => position.global_track_id));
       const before = previousVisible.current;
       setPositions((current) => {
         const next: Record<string, Position> = {};
         items.forEach((position) => { next[position.global_track_id] = { ...position, lastSeenAt: now }; });
         Object.values(current).forEach((position) => {
-          if (!present.has(position.global_track_id) && now - (position.lastSeenAt || 0) <= 3000) {
-            next[position.global_track_id] = { ...position, tracking_status: observedIds.includes(position.global_track_id) ? "position unavailable" : "last seen" };
+          if (!present.has(position.global_track_id)) {
+            const age = now - (position.lastSeenAt ?? now);
+            next[position.global_track_id] = {
+              ...position,
+              tracking_status: observedIds.includes(position.global_track_id)
+                ? "position unavailable"
+                : age <= 3000 ? "last seen" : "lost",
+            };
           }
         });
         return next;
@@ -124,7 +130,8 @@ export function FloorPlanTracking({ cameras, recordedPlayback = false }: { camer
   };
 
   return <section className="floor-plan-panel">
-    <div className="section-heading"><div><h3>Live 2D Floor Plan Tracking</h3><p>{routeMode === "presentation" ? "Illustrative wall-aware route to the farthest mapped point; not the exact observed path." : routeMode === "clean" ? "Clean route: solid lines simplify observations; dashed links are estimated, not observed." : "Raw sampled positions; gaps indicate unavailable observations."}</p></div><label className="map-upload">Upload floor plan<input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => event.target.files?.[0] && uploadFloorPlan(event.target.files[0]).catch((error: Error) => setNotice(error.message))} /></label></div>
+    <div className="section-heading"><div><h3>Calibrated Floor-Plan Map</h3><p>{routeMode === "presentation" ? "Illustrative wall-aware route to the farthest mapped point; not the exact observed path." : routeMode === "clean" ? "Clean route: solid lines simplify observations; dashed links are estimated, not observed." : "Raw sampled positions; gaps indicate unavailable observations."}</p></div><label className="map-upload">Upload floor plan<input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => event.target.files?.[0] && uploadFloorPlan(event.target.files[0]).catch((error: Error) => setNotice(error.message))} /></label></div>
+    <p className="floor-plan-notice">The current backend uses image-relative coordinates (0–1000), not measured metres. Do not interpret map distances as physical measurements.</p>
     {routeMode === "presentation" && !floorPlan?.route_geometry && <p className="floor-plan-notice">Wall geometry unavailable. Restart the backend to load the bundled floor plan; presentation routes are hidden until geometry is available.</p>}
     {notice && <p className="floor-plan-notice">{notice}</p>}
     <div className="floor-plan-toolbar"><button onClick={() => setZoom((value) => Math.min(2.5, value + .2))}>+</button><button onClick={() => setZoom((value) => Math.max(.6, value - .2))}>−</button><button onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>Reset view</button><button onClick={() => setShowTrails((value) => !value)}>{showTrails ? "Hide trails" : "Show trails"}</button><button onClick={() => setRouteMode((mode) => mode === "presentation" ? "clean" : mode === "clean" ? "raw" : "presentation")}>{routeMode === "presentation" ? "Show clean route" : routeMode === "clean" ? "Show raw trail" : "Show presentation line"}</button><button onClick={() => setTrails({})}>Clear trails</button></div>
@@ -149,10 +156,13 @@ export function FloorPlanTracking({ cameras, recordedPlayback = false }: { camer
           });
           return <svg className="trail-layer" key={id} viewBox="0 0 100 100" preserveAspectRatio="none">{segments.map((points, index) => <polyline key={index} className={id === selectedId ? "trail selected-trail" : "trail"} points={points.join(" ")} />)}</svg>;
         })}
-        {visiblePositions.filter((position) => !selectedId || selectedId === position.global_track_id).map((position) => <button key={`${position.global_track_id}:${position.camera_id}`} className={`person-marker${selectedId === position.global_track_id ? " person-marker--selected" : ""}`} style={{ left: `${position.x / 10}%`, top: `${position.y / 10}%`, opacity: position.tracking_status === "last seen" || position.tracking_status === "position unavailable" ? .55 : 1 }} onClick={(event) => { event.stopPropagation(); setSelectedId(position.global_track_id); }} title={`${position.global_track_id}${position.room ? ` — ${position.room}` : ""}`}><span>●</span><small>{position.global_track_id}{position.tracking_status === "last seen" || position.tracking_status === "position unavailable" ? " · last seen" : ""}</small></button>)}
+        {visiblePositions.filter((position) => !selectedId || selectedId === position.global_track_id).map((position) => {
+          const unavailable = position.tracking_status === "last seen" || position.tracking_status === "position unavailable" || position.tracking_status === "lost";
+          return <button key={`${position.global_track_id}:${position.camera_id}`} className={`person-marker${selectedId === position.global_track_id ? " person-marker--selected" : ""}`} style={{ left: `${position.x / 10}%`, top: `${position.y / 10}%`, opacity: unavailable ? .55 : 1 }} onClick={(event) => { event.stopPropagation(); setSelectedId(position.global_track_id); }} title={`${position.global_track_id}${position.room ? ` — ${position.room}` : ""}`}><span>●</span><small>{position.global_track_id}{position.tracking_status === "lost" ? " · lost (last known)" : unavailable ? " · last seen" : ""}</small></button>;
+        })}
       </div> : <div className="floor-plan-empty">Upload the actual floor-plan image to begin calibration and live tracking.</div>}
     </div>
     <div className="calibration-panel"><div><strong>Camera calibration</strong><p>Click the same physical reference point on this map and enter its pixel coordinate from that camera’s video frame. Four non-collinear pairs are required.</p></div><select value={calibrationCamera} onChange={(event) => setCalibrationCamera(event.target.value)}>{cameras.map((camera) => <option key={camera.camera_id} value={camera.camera_id}>{camera.camera_id} — {camera.name}</option>)}</select><input value={videoPoint.x} onChange={(event) => setVideoPoint({ ...videoPoint, x: event.target.value })} placeholder="Video X px" type="number" /><input value={videoPoint.y} onChange={(event) => setVideoPoint({ ...videoPoint, y: event.target.value })} placeholder="Video Y px" type="number" /><button onClick={addCalibrationPoint}>Add pair ({points.length})</button><button onClick={saveCalibration}>Save calibration</button></div>
-    {selectedId && <div className="selected-location"><strong>{selectedId}</strong> · {positions[selectedId]?.tracking_status === "last seen" || positions[selectedId]?.tracking_status === "position unavailable" ? "Last seen — current position unavailable" : positions[selectedId]?.room || "Approximate mapped location"} · {positions[selectedId]?.camera_id || "not currently located"} <button onClick={() => setSelectedId(null)}>Show all people</button></div>}
+    {selectedId && <div className="selected-location"><strong>{selectedId}</strong> · {positions[selectedId]?.tracking_status === "last seen" || positions[selectedId]?.tracking_status === "position unavailable" || positions[selectedId]?.tracking_status === "lost" ? "Last known — current position unavailable" : positions[selectedId]?.room || "Approximate mapped location"} · {positions[selectedId]?.camera_id || "not currently located"}{typeof positions[selectedId]?.lastSeenAt === "number" ? ` · last observed at replay t+${positions[selectedId].lastSeenAt.toFixed(1)} s` : ""} <button onClick={() => setSelectedId(null)}>Show all people</button></div>}
   </section>;
 }
