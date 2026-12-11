@@ -6,6 +6,7 @@ import re
 import time
 from bisect import bisect_right
 from collections import deque
+from itertools import combinations
 from pathlib import Path
 
 from backend.calibration_validation import fit_metric_calibration
@@ -89,7 +90,8 @@ class ReplaySession:
             if candidates:
                 x, y = candidates[0][2]
                 status = "confirmed"
-                if any(math.hypot(x - c[2][0], y - c[2][1]) > self.manifest.get("overlap_tolerance_m", 0.5) for c in candidates[1:]):
+                if any(math.dist(a[2], b[2]) > self.manifest.get("overlap_tolerance_m", 0.5)
+                       for a, b in combinations(candidates, 2)):
                     x = y = None
                     status = "uncertain"
             participants.append({"id": person["id"], "x_m": x, "y_m": y, "status": status,

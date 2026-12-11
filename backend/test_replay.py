@@ -45,6 +45,21 @@ class ReplayTests(unittest.TestCase):
         with self.assertRaises(ReplayError):
             session.command({"type": "seek", "t_ms": -1})
 
+    def test_all_camera_pairs_are_checked_for_overlap_disagreement(self):
+        from copy import deepcopy
+        camera = deepcopy(self.manifest["cameras"][0])
+        camera["camera_id"] = "CAM_04"
+        self.manifest["cameras"].append(camera)
+        self.manifest["cameras"][1]["offset_ms"] = 0
+        self.manifest["participants"][0]["tracks"].append({"camera_id": "CAM_04", "local_track_id": 3})
+        self.frames = [dict(self.frames[0], camera_id=camera_id, t_ms=0,
+                            detections=[{"local_track_id": track, "bbox_xyxy": [x, 10, x + 10, 20], "confidence": 0.9}])
+                       for camera_id, track, x in [("CAM_02", 1, 20), ("CAM_03", 2, 16), ("CAM_04", 3, 24)]]
+        self.write_input()
+        participant = load_session(self.path / "manifest.json").snapshot()["participants"][0]
+        self.assertEqual(participant["status"], "uncertain")
+        self.assertIsNone(participant["x_m"])
+
     def test_server_clock_pause_and_end(self):
         session = load_session(self.path / "manifest.json")
         now = [10.0]
