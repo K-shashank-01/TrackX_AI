@@ -141,6 +141,24 @@ class ReplayTests(unittest.TestCase):
                 with client.websocket_connect("/ws/replay") as socket:
                     self.assertEqual(socket.receive_json()["t_ms"], 1000)
 
+    def test_two_websocket_clients_observe_shared_seek_and_reset(self):
+        with patch.dict("os.environ", {"TRACKVISION_REPLAY_MANIFEST": str(self.path / "manifest.json")}):
+            with TestClient(app) as client:
+                with client.websocket_connect("/ws/replay") as first, client.websocket_connect("/ws/replay") as second:
+                    first.receive_json()
+                    second.receive_json()
+                    first.send_json({"type": "seek", "t_ms": 1000})
+                    self.assertEqual(first.receive_json()["timeline_revision"], 1)
+                    update = second.receive_json()
+                    self.assertEqual((update["t_ms"], update["timeline_revision"]), (1000, 1))
+                    second.send_json({"type": "reset"})
+                    self.assertEqual(second.receive_json()["timeline_revision"], 2)
+                    for _ in range(10):
+                        update = first.receive_json()
+                        if update["timeline_revision"] >= 2:
+                            break
+                    self.assertEqual((update["t_ms"], update["timeline_revision"]), (0, 2))
+
     def test_private_video_paths_and_ranges_for_five_cameras(self):
         for i, camera in enumerate(self.manifest["cameras"], 1):
             camera["video_file"] = f"camera{i}.mp4"
