@@ -84,9 +84,13 @@ validated metric calibrations. Missing, stale, outside-bounds or outside
 configured walkable regions yield no coordinate. Simultaneous camera positions
 more than 0.5 m apart (configurable as `overlap_tolerance_m`) produce one
 uncertain record with null coordinates. Default observation freshness is
-1000 ms (`stale_after_ms`). There is currently no smoothing or last-known
-position retention. Validate these thresholds against real recordings before
-using them in the demonstration.
+1000 ms (`stale_after_ms`). Lost records retain the last confirmed position and
+its `last_seen_ms`; uncertain records have null coordinates. A causal moving
+average can be enabled with `smoothing_samples` (1–10, default 1, meaning no
+smoothing). Its history clears across lost or uncertain intervals. States are
+recomputed from observations for deterministic seek and reconnect; smoothing
+does not establish identity. Validate thresholds, stationary jitter and delay
+against real recordings before using them in the demonstration.
 
 Tests: install `httpx` in the backend environment for FastAPI's test client,
 then run `.\backend\.venv\Scripts\python.exe -B -m unittest discover -s backend -t . -v`.

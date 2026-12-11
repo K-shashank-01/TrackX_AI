@@ -4,6 +4,7 @@ import json
 import math
 import time
 from bisect import bisect_right
+from collections import deque
 from pathlib import Path
 
 from backend.calibration_validation import fit_metric_calibration
@@ -23,6 +24,7 @@ class ReplaySession:
         self.time_ms = 0
         self.playing = False
         self.anchor = clock()
+        self._build_history()
 
     def current_time(self):
         if self.playing:
@@ -55,8 +57,7 @@ class ReplaySession:
             raise ReplayError("unknown replay command")
         return self.snapshot()
 
-    def snapshot(self):
-        now = self.current_time()
+    def _measure(self, now):
         # Only explicitly supplied associations can create participant records.
         participants = []
         for person in self.manifest.get("participants", []):
@@ -90,6 +91,57 @@ class ReplaySession:
             participants.append({"id": person["id"], "x_m": x, "y_m": y, "status": status,
                                  "source_cameras": [c[0] for c in candidates],
                                  "last_seen_ms": max((c[1] for c in candidates), default=None)})
+        return participants
+
+    def _build_history(self):
+        """Derive state from media time, independent of socket polling and seeks."""
+        stale = self.manifest.get("stale_after_ms", 1000)
+        duration = self.manifest["duration_ms"]
+        times = {0}
+        for frame in self.frames:
+            times.add(frame["shared_t_ms"])
+            expiry = frame["shared_t_ms"] + stale + 1
+            if expiry <= duration:
+                times.add(expiry)
+        for camera in self.manifest["cameras"]:
+            end = camera["offset_ms"] + camera["duration_ms"] + 1
+            if 0 <= end <= duration:
+                times.add(end)
+        self.state_times = sorted(times)
+        self.states = []
+        windows = {person["id"]: deque(maxlen=self.manifest.get("smoothing_samples", 1))
+                   for person in self.manifest.get("participants", [])}
+        last_known, last_measurement = {}, {}
+        regions = self.manifest.get("floorplan", {}).get("walkable_regions", [])
+        for t in self.state_times:
+            records = self._measure(t)
+            for record in records:
+                pid = record["id"]
+                window = windows[pid]
+                if record["status"] == "confirmed":
+                    measurement = (record["last_seen_ms"], tuple(record["source_cameras"]), record["x_m"], record["y_m"])
+                    if last_measurement.get(pid) != measurement:
+                        window.append((record["x_m"], record["y_m"]))
+                        last_measurement[pid] = measurement
+                    x = sum(p[0] for p in window) / len(window)
+                    y = sum(p[1] for p in window) / len(window)
+                    # Never smooth a marker into an excluded part of the floor.
+                    if regions and not any(in_polygon((x, y), region) for region in regions):
+                        window.clear()
+                        window.append((record["x_m"], record["y_m"]))
+                        x, y = window[0]
+                    record["x_m"], record["y_m"] = x, y
+                    last_known[pid] = (x, y, record["last_seen_ms"])
+                else:
+                    window.clear()
+                    last_measurement.pop(pid, None)
+                    if record["status"] == "lost" and pid in last_known:
+                        record["x_m"], record["y_m"], record["last_seen_ms"] = last_known[pid]
+            self.states.append(records)
+
+    def snapshot(self):
+        now = self.current_time()
+        participants = self.states[bisect_right(self.state_times, now) - 1]
         return {"schema_version": 1, "type": "floor_state", "session_id": self.manifest["session_id"],
                 "t_ms": now, "mode": "replay", "identity_mode": self.manifest["identity_mode"],
                 "playing": self.playing, "participants": participants}
@@ -133,6 +185,10 @@ def load_session(manifest_path):
         raise ReplayError("session_id is required")
     if type(manifest.get("duration_ms")) is not int or manifest["duration_ms"] <= 0:
         raise ReplayError("duration_ms must be a positive integer")
+    if type(manifest.get("stale_after_ms", 1000)) is not int or manifest.get("stale_after_ms", 1000) < 0:
+        raise ReplayError("stale_after_ms must be a non-negative integer")
+    if type(manifest.get("smoothing_samples", 1)) is not int or not 1 <= manifest.get("smoothing_samples", 1) <= 10:
+        raise ReplayError("smoothing_samples must be an integer from 1 to 10")
     cameras = {c["camera_id"]: c for c in manifest["cameras"]}
     if len(cameras) != len(manifest["cameras"]) or not cameras:
         raise ReplayError("camera IDs must be unique and nonempty")

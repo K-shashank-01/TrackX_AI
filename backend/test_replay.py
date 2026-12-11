@@ -59,6 +59,31 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(session.snapshot()["t_ms"], 5000)
         self.assertFalse(session.playing)
 
+    def test_lost_state_retains_only_last_confirmed_position_and_seek_rebuilds(self):
+        session = load_session(self.path / "manifest.json")
+        lost = session.command({"type": "seek", "t_ms": 3000})["participants"][0]
+        self.assertEqual(lost["status"], "lost")
+        self.assertAlmostEqual(lost["x_m"], 6.5)
+        self.assertEqual(lost["last_seen_ms"], 1000)
+        uncertain = session.command({"type": "seek", "t_ms": 1000})["participants"][0]
+        self.assertEqual(uncertain["status"], "uncertain")
+        self.assertIsNone(uncertain["x_m"])
+        initial = session.command({"type": "reset"})["participants"][0]
+        self.assertEqual(initial["last_seen_ms"], 0)
+
+    def test_smoothing_is_deterministic_and_clears_after_gap(self):
+        self.manifest["participants"][0]["tracks"] = [{"camera_id": "CAM_02", "local_track_id": 1}]
+        self.manifest["smoothing_samples"] = 2
+        self.frames = [dict(self.frames[0], frame_id=frame, t_ms=t,
+                            detections=[{"local_track_id": 1, "bbox_xyxy": [x, 10, x + 10, 20], "confidence": 0.9}])
+                       for frame, t, x in [(0, 0, 10), (1, 500, 20), (2, 2000, 30)]]
+        self.write_input()
+        session = load_session(self.path / "manifest.json")
+        state = session.command({"type": "seek", "t_ms": 500})["participants"][0]
+        self.assertAlmostEqual(state["x_m"], 2.0)
+        self.assertAlmostEqual(session.command({"type": "seek", "t_ms": 2000})["participants"][0]["x_m"], 3.5)
+        self.assertAlmostEqual(session.command({"type": "seek", "t_ms": 500})["participants"][0]["x_m"], 2.0)
+
     def test_rejects_malformed_box(self):
         self.frames[0]["detections"][0]["bbox_xyxy"] = [0, 0, 101, 20]
         self.write_input()
