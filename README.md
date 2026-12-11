@@ -25,7 +25,7 @@ npm run dev
 ```
 
 Open the local URL printed by Vite (normally http://localhost:5173). The backend health endpoint is http://127.0.0.1:8000/.
-Camera entries in `config/cameras.json` are placeholders until their video sources are configured.
+`config/cameras.json` configures five camera slots for testing. They remain offline placeholders until their video sources are configured.
 
 ## Recorded playback
 
