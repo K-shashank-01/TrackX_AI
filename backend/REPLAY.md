@@ -99,6 +99,20 @@ against real recordings before using them in the demonstration.
 
 ## Measuring spatial accuracy
 
+Before an integration run, inspect a private manifest and its local recordings:
+
+```powershell
+.\backend\.venv\Scripts\python.exe -B -m backend.replay_preflight C:\private\manifest.json
+```
+
+The preflight validates the manifest and observations, counts frames, reports
+whether each camera has a calibration, opens each configured local video and
+checks its first frame, dimensions and estimated duration. Exit code 1 means a
+local media check failed; 2 means the replay input could not be loaded. External
+URLs are marked unverified. A successful check does not establish sync, identity
+or calibration accuracy. Duration is estimated from reported FPS and frame
+count, so variable-frame-rate recordings need timestamp-level verification.
+
 The following commands read private JSON inputs and print reports; they do not
 create ground truth or prove that a participant was stationary:
 
