@@ -48,6 +48,13 @@ class AutoVerifiedTarget(TargetManager):
 
 
 class PlaybackPipelineTests(unittest.TestCase):
+    def test_rejects_five_camera_names_for_one_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'single.mp4'; path.touch()
+            controller=PlaybackController(TargetManager())
+            with self.assertRaises(ValueError):
+                controller.start({f'CAM_0{i}':path for i in range(1,6)})
+
     def test_five_camera_frames_feed_selected_target_without_automatic_handoffs(self):
         with tempfile.TemporaryDirectory() as directory:
             paths={f'CAM_0{i}':Path(directory)/f'{i}.mp4' for i in range(1,6)}

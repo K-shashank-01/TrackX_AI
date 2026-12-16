@@ -56,7 +56,7 @@ Based on `arch (1).md`. Status records implementation and synthetic tests; it is
 
 ## Tests run
 
-The backend suite passed 38 tests. Ten additional synchronizer, BoxMOT-adapter, crop-quality and identity-metric tests passed. The frontend production build passed. A two-frame synthetic benchmark exercised the three tracker interfaces; it is not an accuracy comparison. These do not establish real-world accuracy.
+The backend suite passed 39 tests. Ten additional synchronizer, BoxMOT-adapter, crop-quality and identity-metric tests passed. The frontend production build passed. A two-frame synthetic benchmark exercised the three tracker interfaces; it is not an accuracy comparison. These do not establish real-world accuracy.
 
 ## Run locally
 

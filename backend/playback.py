@@ -1,5 +1,6 @@
 """Recorded, PTS-based five-camera playback feeding the selected-target manager."""
 import base64
+from datetime import datetime, timezone
 import heapq
 import threading
 import time
@@ -59,7 +60,7 @@ class PlaybackController:
     def start(self, paths, tracker_name='botsort', device='cpu', timing=None):
         if tracker_name not in ('botsort','deepocsort','bytetrack'):
             raise ValueError('unsupported tracker')
-        if len(paths)!=5 or len(set(paths))!=5:
+        if len(paths)!=5 or len({Path(path).resolve() for path in paths.values()})!=5:
             raise ValueError('five distinct camera recordings are required')
         if any(not Path(p).is_file() for p in paths.values()):
             raise ValueError('all five recording files must exist')
@@ -144,6 +145,7 @@ class PlaybackController:
                 if self.pause_flag.is_set():
                     heapq.heappush(queue,(stamp,camera,index,frame,video_time)); continue
                 tracks=trackers[camera].track(frame)
+                ingest_time=datetime.now(timezone.utc).isoformat()
                 with self.target.lock:
                     membership=self.target.members.get(camera)
                     last=self.target.last_by_camera.get(camera)
@@ -175,7 +177,8 @@ class PlaybackController:
                         candidate_ids[e.member]=obs_id
                     items.append({'observation_id':obs_id,'local_track_id':track.local_track_id,
                                   'frame_id':index,'source_time_s':stamp,'bbox_xyxy':list(track.bbox_xyxy),
-                                  'reference_available':feature is not None,'feet_visible':quality>=.7})
+                                  'reference_available':feature is not None,'feet_visible':quality>=.7,
+                                  'ingest_time_utc':ingest_time,'time_quality':self.time_quality})
                 shadow=None
                 if candidates and self.target.global_id and camera not in self.target.members:
                     from backend.identity.calibration_api import registry
@@ -222,7 +225,8 @@ class PlaybackController:
                 h,w=frame.shape[:2]
                 with self.lock:
                     self.cameras[camera]={'frame_id':index,'video_time_s':video_time,'source_time_s':stamp,'width':w,'height':h,
-                        'image_base64':base64.b64encode(jpeg).decode('ascii'),'tracks':items,'shadow_match':shadow}
+                        'image_base64':base64.b64encode(jpeg).decode('ascii'),'tracks':items,'shadow_match':shadow,
+                        '_updated_monotonic':time.monotonic()}
                 try:
                     next_index,next_time,next_frame=next(iters[camera])
                     heapq.heappush(queue,(timeline(camera,next_time),camera,next_index,next_frame,next_time))
@@ -273,6 +277,8 @@ class PlaybackController:
             for member in target['memberships']:
                 camera=member['camera_id']; view=self.cameras.get(camera)
                 if not view or view.get('ended'): continue
+                if self.state=='running' and not self.pause_flag.is_set() and time.monotonic()-view.get('_updated_monotonic',0)>2:
+                    continue
                 track=next((item for item in view['tracks'] if item['local_track_id']==member['local_track_id']),None)
                 if track is not None: candidates.append((camera,view,track))
             position=None
@@ -308,5 +314,6 @@ class PlaybackController:
                 target={**target,'identity_status':'LOST'}
             return {'run_id':self.run_id,'state':self.state,'paused':self.pause_flag.is_set(),
                     'error':self.error,'time_quality':self.time_quality,
-                    'cameras':dict(self.cameras),'target':target,'position':position,
+                    'cameras':{camera:{key:value for key,value in view.items() if key!='_updated_monotonic'}
+                               for camera,view in self.cameras.items()},'target':target,'position':position,
                     'trajectory':list(self.trajectory)}
