@@ -32,6 +32,12 @@ class TargetAPITests(unittest.TestCase):
                'appearance_embedding':[1,2],'crop_quality':.9}
         self.assertEqual(self.client.post('/api/target/observations',json=value).status_code,422)
 
+    def test_websocket_reconnect_receives_current_target(self):
+        with self.client.websocket_connect('/ws/events') as socket:
+            snapshot=socket.receive_json()
+            self.assertEqual(snapshot['event_type'],'target_state')
+            self.assertIsNone(snapshot['global_track_id'])
+
     def test_run_scoped_observation_never_assigns_distractor_global_id(self):
         value={'event_type':'observation','observation_id':'id1','run_id':'r',
                'stream_session_id':'s','camera_id':'CAM_01','local_track_id':1,

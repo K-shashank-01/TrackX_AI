@@ -60,6 +60,7 @@ class TargetManager:
             self.original_references=()
             self.members={}
             self.last_by_camera={}
+            self.last_reliable_by_camera={}
             self.stream_progress={}
             self.history=deque(maxlen=self.max_history)
             self.status='LOST'
@@ -94,6 +95,7 @@ class TargetManager:
                         self.status='TRACKING' if self.members else 'RE_IDENTIFYING'
                         return True
                     self.last_by_camera[evidence.camera_id]=evidence
+                    self.last_reliable_by_camera[evidence.camera_id]=evidence
                     self.status='TRACKING'
             return True
 
@@ -112,6 +114,7 @@ class TargetManager:
             self.original_references=(e.embedding,)
             self.members={e.camera_id:e.member}
             self.last_by_camera={e.camera_id:e}
+            self.last_reliable_by_camera={e.camera_id:e}
             self.history.clear()
             self.status='TRACKING'
             return self.snapshot()
@@ -146,6 +149,22 @@ class TargetManager:
             self.last_by_camera.pop(camera_id,None)
             if not self.members:
                 self.status='LOST'
+
+    def confirm_gated_candidate(self, observation_id):
+        """Internal only: caller must have passed timing, calibration and joint gates."""
+        with self.lock:
+            e=self.observations.get(observation_id)
+            if not self.global_id or e is None or e.run_id!=self.run_id:
+                raise ValueError('candidate must belong to the current target run')
+            if e.camera_id in self.members:
+                raise ValueError('a camera already has a confirmed membership')
+            if e.embedding is None or e.crop_quality is None or e.crop_quality<.7:
+                raise ValueError('candidate requires clear appearance evidence')
+            self.members[e.camera_id]=e.member
+            self.last_by_camera[e.camera_id]=e
+            self.last_reliable_by_camera[e.camera_id]=e
+            self.status='TRACKING'
+            return self.snapshot()
 
     def snapshot(self):
         with self.lock:

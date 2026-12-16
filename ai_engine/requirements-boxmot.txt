@@ -1,3 +1,4 @@
 # Tested with the existing Python 3.11 CPU environment and ONNX OSNet model.
 boxmot==26.0.0
 onnxruntime==1.24.3
+av==18.1.1

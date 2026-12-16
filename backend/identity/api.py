@@ -1,6 +1,7 @@
 """Additive, isolated selected-target API; no automatic cross-camera confirmation."""
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from backend.event_manager import event_manager
 from .target_manager import Evidence, TargetManager
 
 router=APIRouter(prefix='/api/target', tags=['selected target'])
@@ -49,17 +50,21 @@ def submit_evidence(item: TargetEvidence):
 
 
 @router.post('/select')
-def select_target(selection: Selection):
+async def select_target(selection: Selection):
     try:
-        return target_manager.select(selection.observation_id,selection.frame_id,selection.source_time_s)
+        snapshot=target_manager.select(selection.observation_id,selection.frame_id,selection.source_time_s)
+        await event_manager.publish({'event_type':'target_state',**snapshot})
+        return snapshot
     except ValueError as error:
         _bad_request(error)
 
 
 @router.post('/verified-references')
-def add_verified_reference(reference: Reference):
+async def add_verified_reference(reference: Reference):
     try:
-        return {'reference_count':target_manager.add_verified_reference(reference.observation_id)}
+        count=target_manager.add_verified_reference(reference.observation_id)
+        await event_manager.publish({'event_type':'target_state',**target_manager.snapshot()})
+        return {'reference_count':count}
     except ValueError as error:
         _bad_request(error)
 
@@ -78,6 +83,8 @@ def current_target():
 
 
 @router.delete('')
-def clear_target():
+async def clear_target():
     target_manager.clear()
-    return target_manager.snapshot()
+    snapshot=target_manager.snapshot()
+    await event_manager.publish({'event_type':'target_state',**snapshot})
+    return snapshot

@@ -1,0 +1,68 @@
+"""Run-scoped recording controls; recordings are read from sample-videos only."""
+from pathlib import Path
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+from backend.identity.api import target_manager
+from backend.playback import PlaybackController
+
+router=APIRouter(prefix='/api/playback',tags=['five-camera playback'])
+playback=PlaybackController(target_manager)
+VIDEO_DIR=Path(__file__).resolve().parent.parent/'sample-videos'
+
+
+class Timing(BaseModel):
+    offset_s: float = Field(allow_inf_nan=False)
+    drift_s: float = Field(allow_inf_nan=False)
+    duration_s: float = Field(gt=0, allow_inf_nan=False)
+    evidence: str = Field(min_length=1)
+    skew_start_s: float | None = Field(default=None,ge=0,allow_inf_nan=False)
+    skew_end_s: float | None = Field(default=None,ge=0,allow_inf_nan=False)
+
+
+class StartPlayback(BaseModel):
+    files: list[str] = ['cam_1f.mp4','cam_2f.mp4','cam_3f.mp4','cam_4f.mp4','cam_5f.mp4']
+    tracker: str = 'botsort'
+    device: str = 'cpu'
+    timing: dict[str,Timing] | None = None
+
+
+class PausePlayback(BaseModel):
+    paused: bool
+
+
+@router.post('/start')
+def start(data: StartPlayback):
+    if data.device not in ('cpu','cuda:0'):
+        raise HTTPException(422,'Device must be cpu or cuda:0')
+    if len(data.files)!=5 or len(set(data.files))!=5:
+        raise HTTPException(422,'Five distinct recording names are required')
+    paths={}
+    for index,name in enumerate(data.files,1):
+        if Path(name).name!=name or not name.lower().endswith('.mp4'):
+            raise HTTPException(422,'Use MP4 filenames in sample-videos')
+        paths[f'CAM_0{index}']=VIDEO_DIR/name
+    try:
+        run_id=playback.start(paths,data.tracker,data.device,
+                              {key:value.model_dump() for key,value in data.timing.items()} if data.timing else None)
+    except ValueError as error:
+        raise HTTPException(422,str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(409,str(error)) from error
+    return {'run_id':run_id,'status':'starting','time_quality':'unverified'}
+
+
+@router.get('')
+def state():
+    return playback.snapshot()
+
+
+@router.post('/pause')
+def pause(data: PausePlayback):
+    playback.pause(data.paused)
+    return {'paused':data.paused}
+
+
+@router.post('/stop')
+def stop():
+    playback.stop()
+    return {'status':'stopping'}

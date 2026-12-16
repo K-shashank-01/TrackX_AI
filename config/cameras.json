@@ -26,5 +26,12 @@
     "location": "Main Exit",
     "source": null,
     "status": "offline"
+  },
+  {
+    "camera_id": "CAM_05",
+    "name": "Camera 5",
+    "location": "Unspecified",
+    "source": null,
+    "status": "offline"
   }
 ]

@@ -24,6 +24,8 @@ from backend.track_registry import track_registry
 from backend.identity.api import router as selected_target_router
 from backend.identity.api import target_manager
 from backend.identity.target_manager import Evidence
+from backend.playback_api import router as playback_router
+from backend.identity.calibration_api import router as calibration_router
 
 
 app = FastAPI(
@@ -33,6 +35,8 @@ app = FastAPI(
 )
 
 app.include_router(selected_target_router)
+app.include_router(playback_router)
+app.include_router(calibration_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -297,6 +301,7 @@ async def receive_observation(observation: ObservationEvent):
 @app.websocket("/ws/events")
 async def websocket_events(websocket: WebSocket):
     await event_manager.connect(websocket)
+    await websocket.send_json({'event_type':'target_state',**target_manager.snapshot()})
 
     try:
         while True:

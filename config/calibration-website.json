@@ -1,0 +1,80 @@
+{
+  "units": "meters",
+  "axis": "x right, y down",
+  "floor_vertices": [
+    [
+      0,
+      5
+    ],
+    [
+      4,
+      5
+    ],
+    [
+      4,
+      0
+    ],
+    [
+      7,
+      0
+    ],
+    [
+      7,
+      5
+    ],
+    [
+      12,
+      5
+    ],
+    [
+      12,
+      8
+    ],
+    [
+      0,
+      8
+    ]
+  ],
+  "pixels_per_meter": 80,
+  "pixel_origin_m": [
+    0,
+    0
+  ],
+  "cameras": [
+    {
+      "id": "cam1",
+      "frame_size": null,
+      "image_points": [],
+      "floor_points": [],
+      "H_image_to_meters": null
+    },
+    {
+      "id": "cam2",
+      "frame_size": null,
+      "image_points": [],
+      "floor_points": [],
+      "H_image_to_meters": null
+    },
+    {
+      "id": "cam3",
+      "frame_size": null,
+      "image_points": [],
+      "floor_points": [],
+      "H_image_to_meters": null
+    },
+    {
+      "id": "cam4",
+      "frame_size": null,
+      "image_points": [],
+      "floor_points": [],
+      "H_image_to_meters": null
+    },
+    {
+      "id": "cam5",
+      "frame_size": null,
+      "image_points": [],
+      "floor_points": [],
+      "H_image_to_meters": null
+    }
+  ]
+}
