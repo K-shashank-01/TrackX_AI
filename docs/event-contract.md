@@ -1,5 +1,18 @@
 # AI-to-Backend Observation Contract
 
+> **Incremental selected-target extension:** A producer may send `observation_id`,
+> `run_id`, `stream_session_id`, and `source_time_s` together to the existing
+> endpoint. Optional fields are `segment_id`, `capture_time_utc`,
+> `ingest_time_utc`, `time_quality`, `crop_quality`, and
+> `crop_bbox_visibility`. Run-scoped observations enter the new selected-target
+> path; local distractors receive no global ID. Partial run metadata is rejected.
+> Selection currently requires a cached observation with a finite, nonzero 512-D
+> appearance embedding and crop quality of at least 0.7. Candidate scores are
+> experimental similarities, never probabilities or automatic confirmations.
+> Existing payloads without run metadata retain legacy behavior. The current
+> AI producer and dashboard are not yet migrated to the new path; see
+> `docs/TRACKX_IMPLEMENTATION_STATUS.md`.
+
 ## Transport
 
 For the POC, send one observation per HTTP request:

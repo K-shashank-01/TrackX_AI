@@ -73,9 +73,9 @@ function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-icon">TV</span>
+          <span className="brand-icon">TX</span>
           <div>
-            <h1>TrackVision AI</h1>
+            <h1>TrackX AI</h1>
             <p>Intelligent Multi-Camera Tracking</p>
           </div>
         </div>
