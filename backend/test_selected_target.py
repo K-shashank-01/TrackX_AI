@@ -42,6 +42,11 @@ class SelectedTargetTests(unittest.TestCase):
         self.assertEqual(m.snapshot()['memberships'],[])
         self.assertEqual(m.snapshot()['reference_count'],1)
 
+    def test_replay_seek_requires_new_stream_session(self):
+        m=TargetManager(); m.record(evidence('later',frame=5,time=5))
+        with self.assertRaises(ValueError): m.record(evidence('earlier',frame=1,time=1))
+        self.assertTrue(m.record(evidence('new-stream',frame=1,time=1,stream='s2')))
+
     def test_fusion_and_gaps(self):
         data=[Position('C1',0,0,1,.1),Position('C2',.2,0,1.01,.1),Position('C3',10,0,1.01,.1)]
         result=fuse_positions(data); self.assertAlmostEqual(result['x'],.1)

@@ -60,6 +60,7 @@ class TargetManager:
             self.original_references=()
             self.members={}
             self.last_by_camera={}
+            self.stream_progress={}
             self.history=deque(maxlen=self.max_history)
             self.status='LOST'
 
@@ -70,6 +71,14 @@ class TargetManager:
                 if existing != evidence:
                     raise ValueError('observation ID already used for different evidence')
                 return False
+            stream=(evidence.run_id,evidence.camera_id,evidence.stream_session_id)
+            progress=self.stream_progress.get(stream)
+            if progress is None and len(self.stream_progress) >= self.max_observations:
+                raise ValueError('stream session limit reached; clear the run')
+            if progress is not None and (evidence.frame_id < progress[0] or evidence.source_time_s < progress[1]
+                                         or (evidence.frame_id == progress[0] and evidence.source_time_s != progress[1])):
+                raise ValueError('stale or out-of-order observation; use a new stream session on seek')
+            self.stream_progress[stream]=(evidence.frame_id,evidence.source_time_s)
             self.observations[evidence.observation_id]=evidence
             while len(self.observations)>self.max_observations:
                 self.observations.popitem(last=False)
