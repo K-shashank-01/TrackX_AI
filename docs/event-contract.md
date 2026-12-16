@@ -9,8 +9,8 @@
 > Selection currently requires a cached observation with a finite, nonzero 512-D
 > appearance embedding and crop quality of at least 0.7. Candidate scores are
 > experimental similarities, never probabilities or automatic confirmations.
-> Existing payloads without run metadata retain legacy behavior. The current
-> AI producer and dashboard are not yet migrated to the new path; see
+> Existing payloads without run metadata retain legacy behavior. The new
+> five-camera playback feeds the selected-target manager directly; see
 > `docs/TRACKX_IMPLEMENTATION_STATUS.md`.
 
 ## Transport
@@ -65,7 +65,13 @@ A successful request returns HTTP `200` with the received camera ID, local
 track ID, and event type. Unknown camera IDs return `404`; invalid payloads
 return `422`.
 
-The backend validates the bounding box has exactly four coordinates and
-confidence is between zero and one. Accepted observations are kept in the
-recent event buffer and broadcast to connected `/ws/events` clients. Active
-track aggregation and cross-camera global matching are not implemented yet.
+Legacy observations are validated and broadcast to `/ws/events`; they retain
+the old per-track global registry behavior. Run-scoped observations enter the
+selected-target manager and do not receive a global ID unless confirmed for
+the chosen target. Selected-target state is emitted over WebSocket on selection,
+reference addition and clear; reconnect receives the latest target snapshot.
+Five-camera playback state, including bounded current views and the single
+observed position, is available from `/api/playback`.
+
+Automatic matching and position fusion require measured timing and independently
+validated camera calibration as described in `ARCHITECTURE_CHECKLIST.md`.
