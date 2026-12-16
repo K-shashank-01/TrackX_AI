@@ -25,6 +25,17 @@ class ObservationEvent(BaseModel):
     detector_confidence: float = Field(ge=0, le=1)
     frame_id: int
     appearance_embedding: Optional[list[float]] = None
+    # Optional session metadata activates the isolated single-target path.
+    observation_id: Optional[str] = None
+    run_id: Optional[str] = None
+    stream_session_id: Optional[str] = None
+    segment_id: int = Field(default=0, ge=0)
+    source_time_s: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    capture_time_utc: Optional[datetime] = None
+    ingest_time_utc: Optional[datetime] = None
+    time_quality: Optional[str] = None
+    crop_quality: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    crop_bbox_visibility: Optional[float] = Field(default=None, ge=0, le=1, allow_inf_nan=False)
 
 
 class CameraSwitchEvent(BaseModel):

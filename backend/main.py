@@ -21,13 +21,18 @@ from backend.models import (
     TrackSelection,
 )
 from backend.track_registry import track_registry
+from backend.identity.api import router as selected_target_router
+from backend.identity.api import target_manager
+from backend.identity.target_manager import Evidence
 
 
 app = FastAPI(
-    title="TrackVision AI Backend",
+    title="TrackX AI Backend",
     description="Backend API for multi-camera person tracking",
     version="0.1.0"
 )
+
+app.include_router(selected_target_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -85,7 +90,7 @@ def get_recording(camera_id: str):
 @app.get("/")
 def health_check():
     return {
-        "message": "TrackVision AI Backend is running",
+        "message": "TrackX AI Backend is running",
         "status": "online",
         "timestamp_utc": datetime.now(timezone.utc).isoformat()
     }
@@ -214,8 +219,37 @@ async def receive_observation(observation: ObservationEvent):
     camera = camera_manager.get_camera(observation.camera_id)
 
     if camera is None:
-        from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Unknown camera_id")
+
+    # New run-scoped observations take the selected-target path. Legacy clients
+    # continue to receive the existing registry behaviour below.
+    metadata=(observation.observation_id, observation.run_id,
+              observation.stream_session_id, observation.source_time_s)
+    if any(value is not None for value in metadata):
+        if any(value is None for value in metadata):
+            raise HTTPException(status_code=422, detail='Incomplete run-scoped observation metadata')
+        try:
+            evidence=Evidence(observation_id=observation.observation_id,run_id=observation.run_id,
+                stream_session_id=observation.stream_session_id,camera_id=observation.camera_id,
+                local_track_id=observation.local_track_id,segment_id=observation.segment_id,
+                frame_id=observation.frame_id,source_time_s=observation.source_time_s,
+                bbox=tuple(observation.bbox_xyxy),embedding=observation.appearance_embedding,
+                crop_quality=observation.crop_quality)
+            accepted=target_manager.record(evidence)
+        except (ValueError,TypeError) as error:
+            raise HTTPException(status_code=422,detail=str(error)) from error
+        snapshot=target_manager.snapshot()
+        member=any(m['camera_id']==evidence.camera_id and m['stream_session_id']==evidence.stream_session_id
+                   and m['local_track_id']==evidence.local_track_id and m['segment_id']==evidence.segment_id
+                   for m in snapshot['memberships']) and snapshot['run_id']==evidence.run_id
+        event=observation.model_dump(mode='json',exclude={'appearance_embedding'})
+        event['global_track_id']=snapshot['global_track_id'] if member else None
+        event['identity_status']=snapshot['identity_status'] if member else 'unresolved'
+        if accepted:
+            await event_manager.publish(event)
+        return {'message':'Observation received','accepted':accepted,'camera_id':observation.camera_id,
+                'local_track_id':observation.local_track_id,'global_track_id':event['global_track_id'],
+                'event_type':observation.event_type}
 
     registered_track = track_registry.get_or_create(
         observation.camera_id, observation.local_track_id
