@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import "./style.css";
 import { FloorPlanTracking } from "./components/FloorPlanTracking";
-import { RecordedPlayback } from "./components/RecordedPlayback";
+import { RunPlayback } from "./components/RunPlayback";
 
 interface Camera {
   camera_id: string;
@@ -167,8 +167,8 @@ function App() {
           )}
         </section>
 
-        <RecordedPlayback />
-        <FloorPlanTracking cameras={cameras} recordedPlayback />
+        <RunPlayback />
+        <details><summary>Legacy floor-plan calibration</summary><FloorPlanTracking cameras={cameras} recordedPlayback /></details>
 
         <section className="events-panel">
           <div className="section-heading">
