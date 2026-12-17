@@ -107,7 +107,9 @@ class PlaybackPipelineTests(unittest.TestCase):
             self.assertEqual(result['position']['status'],'fused observation')
             self.assertEqual(len(result['position']['source_camera_ids']),2)
             controller.time_verified=False
-            self.assertIsNone(controller.snapshot()['position'])
+            single=controller.snapshot()['position']
+            self.assertEqual(single['status'],'single-camera observed')
+            self.assertEqual(len(single['source_camera_ids']),1)
 
     def test_association_is_enabled_only_after_all_evidence_checks(self):
         with tempfile.TemporaryDirectory() as directory:

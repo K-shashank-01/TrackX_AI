@@ -69,6 +69,16 @@ async def add_verified_reference(reference: Reference):
         _bad_request(error)
 
 
+@router.post('/confirm-visible-match')
+async def confirm_visible_match(selection: Selection):
+    try:
+        snapshot=target_manager.confirm_operator_match(selection.observation_id,selection.frame_id,selection.source_time_s)
+        await event_manager.publish({'event_type':'target_state',**snapshot})
+        return snapshot
+    except ValueError as error:
+        _bad_request(error)
+
+
 @router.get('/candidate/{observation_id}')
 def score_candidate(observation_id: str):
     try:

@@ -2,6 +2,7 @@
 import base64
 from datetime import datetime, timezone
 import heapq
+from math import isfinite
 import threading
 import time
 from pathlib import Path
@@ -10,6 +11,21 @@ from uuid import uuid4
 import cv2
 
 from backend.identity.target_manager import Evidence
+
+
+def foot_point_is_usable(box, other_boxes, frame_size):
+    """Approximate foot visibility from box geometry, independent of crop quality."""
+    x1,y1,x2,y2=box; width,height=frame_size
+    if x1<0 or y1<0 or x2>width or y2>=height-2 or x2<=x1 or y2<=y1:
+        return False
+    # A partial overlap high on the body should not invalidate visible feet.
+    cx=(x1+x2)/2; half_width=(x2-x1)*.25
+    foot=(cx-half_width,y2-(y2-y1)*.15,cx+half_width,y2)
+    area=(foot[2]-foot[0])*(foot[3]-foot[1])
+    for other in other_boxes:
+        overlap=max(0,min(foot[2],other[2])-max(foot[0],other[0]))*max(0,min(foot[3],other[3])-max(foot[1],other[1]))
+        if overlap/area>.25: return False
+    return True
 
 
 def video_frames(path):
@@ -56,18 +72,23 @@ class PlaybackController:
         self.time_quality='unverified: video-relative times'
         self.time_verified=False
         self.max_skew_s=None
+        self.camera_ids=()
 
-    def start(self, paths, tracker_name='botsort', device='cpu', timing=None):
+    def start(self, paths, tracker_name='botsort', device='cpu', timing=None, frame_stride=5, start_time_s=0.0):
         if tracker_name not in ('botsort','deepocsort','bytetrack'):
             raise ValueError('unsupported tracker')
-        if len(paths)!=5 or len({Path(path).resolve() for path in paths.values()})!=5:
-            raise ValueError('five distinct camera recordings are required')
+        if not 1<=len(paths)<=5 or len({Path(path).resolve() for path in paths.values()})!=len(paths):
+            raise ValueError('one to five distinct camera recordings are required')
+        if isinstance(frame_stride,bool) or not isinstance(frame_stride,int) or not 1<=frame_stride<=30:
+            raise ValueError('frame stride must be an integer between 1 and 30')
+        if not isfinite(start_time_s) or start_time_s<0:
+            raise ValueError('start time must be finite and nonnegative')
         if any(not Path(p).is_file() for p in paths.values()):
-            raise ValueError('all five recording files must exist')
+            raise ValueError('all requested recording files must exist')
         clocks={}
         if timing is not None:
             from ai_engine.run_manifest import RecordedStream
-            if set(timing)!=set(paths): raise ValueError('timing must cover all five cameras')
+            if set(timing)!=set(paths): raise ValueError('timing must cover all active cameras')
             for camera,path in paths.items():
                 values=timing[camera]
                 clocks[camera]=RecordedStream(camera,str(path),'pending','pts',
@@ -76,7 +97,7 @@ class PlaybackController:
                     source_duration_s=values['duration_s'])
         shift=max(0.0,-min(clock.offset_s for clock in clocks.values())) if clocks else 0.0
         skews=[value.get(name) for value in (timing or {}).values() for name in ('skew_start_s','skew_end_s')]
-        verified=bool(clocks and len(skews)==10 and all(value is not None and 0<=value<=.05 for value in skews))
+        verified=bool(clocks and len(skews)==2*len(paths) and all(value is not None and 0<=value<=.05 for value in skews))
         with self.lock:
             if self.thread and self.thread.is_alive():
                 raise RuntimeError('stop the current playback before starting another')
@@ -88,13 +109,14 @@ class PlaybackController:
             self.position_time=None; self.last_position=None; self.trajectory=[]
             self.position_visible=False
             self.run_id=uuid4().hex
+            self.camera_ids=tuple(paths)
             self.state='starting'; self.error=None; self.cameras={}
             self.time_verified=verified
             self.max_skew_s=max(skews) if verified else None
             self.time_quality=('operator-supplied offsets and measured skew; verify evidence' if verified else
                                'operator-supplied timing; alignment not independently verified' if clocks else 'unverified: video-relative times')
             self.stop_flag.clear(); self.pause_flag.clear()
-            self.thread=threading.Thread(target=self._run,args=(dict(paths),tracker_name,device,clocks,shift),daemon=True)
+            self.thread=threading.Thread(target=self._run,args=(dict(paths),tracker_name,device,clocks,shift,frame_stride,start_time_s),daemon=True)
             self.thread.start()
             return self.run_id
 
@@ -105,7 +127,7 @@ class PlaybackController:
         from ai_engine.boxmot_tracker import BoxMOTLocalTracker
         return BoxMOTLocalTracker(camera,tracker_type=tracker_name,device=device)
 
-    def _run(self,paths,tracker_name,device,clocks,shift):
+    def _run(self,paths,tracker_name,device,clocks,shift,frame_stride,start_time_s):
         iters={}
         try:
             from ai_engine.appearance_extractor import AppearanceExtractor,crop_from_bbox
@@ -115,10 +137,21 @@ class PlaybackController:
             if device.startswith('cuda') and not torch.cuda.is_available():
                 raise ValueError('CUDA was requested but PyTorch cannot access an NVIDIA GPU')
             extractor=self.extractor_factory() if self.extractor_factory else AppearanceExtractor(device='cuda' if device.startswith('cuda') else 'cpu')
-            make_tracker=self.tracker_factory or self._default_tracker
-            trackers={camera:make_tracker(camera,tracker_name,device) for camera in paths}
+            if self.tracker_factory:
+                trackers={camera:self.tracker_factory(camera,tracker_name,device) for camera in paths}
+            elif tracker_name=='bytetrack':
+                trackers={camera:self._default_tracker(camera,tracker_name,device) for camera in paths}
+            else:
+                from ultralytics import YOLO
+                from ai_engine.boxmot_tracker import BoxMOTLocalTracker
+                shared_detector=YOLO('yolo11n.pt')
+                trackers={camera:BoxMOTLocalTracker(camera,tracker_type=tracker_name,device=device,detector=shared_detector) for camera in paths}
             streams={camera:uuid4().hex for camera in paths}
-            iters={camera:iter(self.frame_factory(path)) for camera,path in paths.items()}
+            def sampled(path):
+                for item in self.frame_factory(path):
+                    if item[0]%frame_stride==0 and item[1]>=start_time_s:
+                        yield item
+            iters={camera:iter(sampled(path)) for camera,path in paths.items()}
             def timeline(camera,stamp):
                 return clocks[camera].aligned_time(stamp)+shift if clocks else stamp
             queue=[]
@@ -129,7 +162,7 @@ class PlaybackController:
                 except StopIteration:
                     raise ValueError(f'{camera}: no video frames')
             with self.lock: self.state='running'
-            anchor=time.monotonic(); paused_at=None
+            anchor=time.monotonic()-queue[0][0]; paused_at=None
             while queue and not self.stop_flag.is_set():
                 if self.pause_flag.is_set():
                     if paused_at is None: paused_at=time.monotonic()
@@ -154,6 +187,14 @@ class PlaybackController:
                 boxes=[tr.bbox_xyxy for tr in tracks]
                 items=[]; candidates=[]; candidate_ids={}
                 for n,track in enumerate(tracks):
+                    h,w=frame.shape[:2]
+                    x1,y1,x2,y2=track.bbox_xyxy
+                    if not all(isfinite(v) for v in (x1,y1,x2,y2)):
+                        continue
+                    clipped=(max(0.0,x1),max(0.0,y1),min(float(w),x2),min(float(h),y2))
+                    if clipped[2]<=clipped[0] or clipped[3]<=clipped[1]:
+                        continue
+                    feet_usable=foot_point_is_usable(track.bbox_xyxy,boxes[:n]+boxes[n+1:],(w,h))
                     feature=None; quality=0.0
                     try:
                         result=evaluate_embedding_quality(frame,track.bbox_xyxy,track.confidence,
@@ -167,17 +208,17 @@ class PlaybackController:
                         pass
                     obs_id=f'{self.run_id}:{camera}:{streams[camera]}:{index}:{track.local_track_id}'
                     e=Evidence(obs_id,self.run_id,streams[camera],camera,track.local_track_id,0,index,
-                               stamp,tuple(track.bbox_xyxy),feature,quality)
+                               stamp,clipped,feature,quality,feet_usable)
                     self.target.record(e)
                     if feature is not None:
                         from backend.identity.association import Candidate
                         from backend.identity.calibration_api import registry
-                        position=registry.project(camera,e.bbox,(frame.shape[1],frame.shape[0]),quality>=.7)
+                        position=registry.project(camera,e.bbox,(frame.shape[1],frame.shape[0]),feet_usable)
                         candidates.append(Candidate(e.member,e.embedding,position_m=position,source_time_s=stamp,quality=quality))
                         candidate_ids[e.member]=obs_id
                     items.append({'observation_id':obs_id,'local_track_id':track.local_track_id,
-                                  'frame_id':index,'source_time_s':stamp,'bbox_xyxy':list(track.bbox_xyxy),
-                                  'reference_available':feature is not None,'feet_visible':quality>=.7,
+                                  'frame_id':index,'source_time_s':stamp,'bbox_xyxy':list(clipped),
+                                  'reference_available':feature is not None,'feet_visible':feet_usable,
                                   'ingest_time_utc':ingest_time,'time_quality':self.time_quality})
                 shadow=None
                 if candidates and self.target.global_id and camera not in self.target.members:
@@ -188,8 +229,8 @@ class PlaybackController:
                         confirmed=dict(self.target.last_reliable_by_camera)
                         active=set(self.target.members)
                     calibration=registry.snapshot()
-                    ready=(len(candidates)==len(tracks) and self.time_verified and len(calibration.get('cameras',{}))==5 and
-                           all(status=='validated by supplied points' for status in calibration['cameras'].values()))
+                    ready=(len(candidates)==len(tracks) and self.time_verified and
+                           all(calibration.get('cameras',{}).get(cam)=='validated by supplied points' for cam in self.camera_ids))
                     known=[]; joint_missing=False
                     if ready:
                         for other,prior in confirmed.items():
@@ -197,8 +238,7 @@ class PlaybackController:
                             if view is None:
                                 if other in active and abs(stamp-prior.source_time_s)<=.05: joint_missing=True
                                 continue
-                            pos=registry.project(other,prior.bbox,(view['width'],view['height']),
-                                                 prior.crop_quality is not None and prior.crop_quality>=.7)
+                            pos=registry.project(other,prior.bbox,(view['width'],view['height']),prior.feet_visible is True)
                             if pos is not None: known.append((prior.source_time_s,other,pos))
                             elif other in active and abs(stamp-prior.source_time_s)<=.05: joint_missing=True
                     latest=max(known,default=None,key=lambda entry:entry[0])
@@ -265,8 +305,8 @@ class PlaybackController:
             from backend.identity.fusion import Position,fuse_positions
             target=self.target.snapshot()
             status=registry.snapshot()
-            all_calibrated=(len(status.get('cameras',{}))==5 and all(
-                value=='validated by supplied points' for value in status['cameras'].values()))
+            all_calibrated=bool(self.camera_ids) and all(
+                status.get('cameras',{}).get(camera)=='validated by supplied points' for camera in self.camera_ids)
             target={**target,'cross_camera_auto_confirmation':bool(self.time_verified and all_calibrated)}
             if target['global_track_id']!=self.position_target:
                 self.position_target=target['global_track_id']; self.position_camera=None
@@ -290,7 +330,10 @@ class PlaybackController:
                     measurements.append(Position(camera,world[0],world[1],track['source_time_s'],max(error*error,1e-6)))
             # Unsynchronized views are never fused. An individual validated view is
             # still useful, but a change of camera starts a new trajectory segment.
-            if not self.time_verified and len(measurements)>1: measurements=[]
+            if not self.time_verified and len(measurements)>1:
+                # Keep one observed camera (membership order prefers the selected
+                # view); never fuse positions across unverified clocks.
+                measurements=measurements[:1]
             fused=fuse_positions(measurements,max_skew_s=.05) if measurements else None
             if fused is not None and self.filter is not None:
                     camera=fused['source_camera_ids'][0]
@@ -305,7 +348,7 @@ class PlaybackController:
                             'raw_y_m':fused['y'],'camera_id':camera,'source_camera_ids':fused['source_camera_ids'],
                             'excluded_camera_ids':fused['excluded_camera_ids'],'source_time_s':stamp,
                             'status':'fused observation' if len(fused['source_camera_ids'])>1 else 'single-camera observed',
-                            'break_before':reset}
+                            'position_method':'estimated bounding-box bottom center','break_before':reset}
                         self.trajectory.append(self.last_position)
                         self.trajectory=self.trajectory[-1000:]
                     if self.position_time == stamp: position=self.last_position
@@ -316,4 +359,5 @@ class PlaybackController:
                     'error':self.error,'time_quality':self.time_quality,
                     'cameras':{camera:{key:value for key,value in view.items() if key!='_updated_monotonic'}
                                for camera,view in self.cameras.items()},'target':target,'position':position,
+                    'last_known_position':self.last_position if position is None else None,
                     'trajectory':list(self.trajectory)}

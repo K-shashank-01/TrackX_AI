@@ -20,10 +20,12 @@ class Timing(BaseModel):
 
 
 class StartPlayback(BaseModel):
-    files: list[str] = ['cam_1f.mp4','cam_2f.mp4','cam_3f.mp4','cam_4f.mp4','cam_5f.mp4']
+    files: list[str] = ['camera_1.mp4','camera_2.mp4','camera_3.mp4','camera_4.mp4']
     tracker: str = 'botsort'
     device: str = 'cpu'
     timing: dict[str,Timing] | None = None
+    frame_stride: int = Field(default=5,ge=1,le=30)
+    start_time_s: float = Field(default=0,ge=0,allow_inf_nan=False)
 
 
 class PausePlayback(BaseModel):
@@ -34,8 +36,8 @@ class PausePlayback(BaseModel):
 def start(data: StartPlayback):
     if data.device not in ('cpu','cuda:0'):
         raise HTTPException(422,'Device must be cpu or cuda:0')
-    if len(data.files)!=5 or len(set(data.files))!=5:
-        raise HTTPException(422,'Five distinct recording names are required')
+    if not 1<=len(data.files)<=5 or len(set(data.files))!=len(data.files):
+        raise HTTPException(422,'One to five distinct recording names are required')
     paths={}
     for index,name in enumerate(data.files,1):
         if Path(name).name!=name or not name.lower().endswith('.mp4'):
@@ -43,7 +45,8 @@ def start(data: StartPlayback):
         paths[f'CAM_0{index}']=VIDEO_DIR/name
     try:
         run_id=playback.start(paths,data.tracker,data.device,
-                              {key:value.model_dump() for key,value in data.timing.items()} if data.timing else None)
+                              {key:value.model_dump() for key,value in data.timing.items()} if data.timing else None,
+                              data.frame_stride,data.start_time_s)
     except ValueError as error:
         raise HTTPException(422,str(error)) from error
     except RuntimeError as error:

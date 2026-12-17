@@ -6,6 +6,7 @@ from threading import RLock
 import cv2
 import numpy as np
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from .calibration_export import import_export
 
@@ -14,13 +15,32 @@ router=APIRouter(prefix='/api/calibration',tags=['calibration'])
 
 class CalibrationRegistry:
     def __init__(self):
-        self.lock=RLock(); self.floor=None; self.error_m={}; self.training={}
+        self.lock=RLock(); self.floor=None; self.error_m={}; self.training={}; self.validation_warnings={}; self.floor_image_available=False
 
     def load(self,data):
         parsed=import_export(data)
         with self.lock:
-            self.floor=parsed; self.error_m={}
+            self.floor=parsed; self.error_m={}; self.validation_warnings={}
+            sample_root=Path(__file__).resolve().parents[2]/'sample-videos'
+            try:
+                original=json.loads((sample_root/'calibration (3).json').read_text(encoding='utf-8'))
+                a=np.asarray(original['floor_vertices'],dtype=float); b=np.asarray(data['floor_vertices'],dtype=float)
+                self.floor_image_available=(sample_root/'floorplan (2).svg').is_file() and a.shape==b.shape and bool(np.allclose(a,b))
+            except (OSError,ValueError,TypeError,KeyError):
+                self.floor_image_available=False
             self.training={f"CAM_0{str(c['id'])[-1]}":c.get('image_points',[]) for c in data['cameras']}
+            for camera in data['cameras']:
+                name=f"CAM_0{str(camera['id'])[-1]}"
+                image=camera.get('validation_image_points') or []
+                ground=camera.get('validation_floor_points') or []
+                if not image and not ground: continue
+                if len(image)!=len(ground):
+                    self.validation_warnings[name]='validation point counts differ'; continue
+                try:
+                    self.validate(name,[{'image':a,'ground_m':b} for a,b in zip(image,ground)],
+                                  'Operator-provided validation points in calibration export')
+                except (ValueError,KeyError,TypeError) as error:
+                    self.validation_warnings[name]=str(error)
         return self.snapshot()
 
     def validate(self,camera_id,points,evidence,max_error_m=.5):
@@ -37,11 +57,14 @@ class CalibrationRegistry:
             if len(np.unique(image,axis=0))<2 or len(np.unique(ground,axis=0))<2:
                 raise ValueError('validation requires at least two distinct ground points')
             training=np.asarray(self.training[camera_id],dtype=float)
+            inside=0
             for p in image:
                 if np.any(np.linalg.norm(training-p,axis=1)<1e-6):
                     raise ValueError('validation points must differ from calibration points')
-                if cv2.pointPolygonTest(np.asarray(calibration.ground_polygon,dtype=np.float32),tuple(p),False)<0:
-                    raise ValueError('validation points must lie inside calibrated ground polygon')
+                if cv2.pointPolygonTest(np.asarray(calibration.ground_polygon,dtype=np.float32),tuple(p),False)>=0:
+                    inside+=1
+            if inside<2:
+                raise ValueError('at least two validation points must lie inside the coverage polygon')
             projected=cv2.perspectiveTransform(image.reshape(-1,1,2),np.asarray(calibration.matrix,dtype=float)).reshape(-1,2)
             errors=np.linalg.norm(projected-ground,axis=1)
             p95=float(np.quantile(errors,.95)); median=float(np.median(errors))
@@ -49,7 +72,7 @@ class CalibrationRegistry:
                 raise ValueError(f'validation p95 error {p95:.3f} m exceeds tolerance')
             self.floor.calibrations[camera_id]=replace(calibration,validated=True)
             self.floor.statuses[camera_id]='validated by supplied points'
-            self.error_m[camera_id]={'median':median,'p95':p95,'evidence':evidence}
+            self.error_m[camera_id]={'median':median,'p95':p95,'evidence':evidence,'points':len(points),'inside_coverage':inside}
             return self.error_m[camera_id]
 
     def snapshot(self):
@@ -57,7 +80,8 @@ class CalibrationRegistry:
             if self.floor is None: return {'loaded':False,'cameras':{}}
             return {'loaded':True,'floor_vertices':self.floor.floor_vertices,
                     'pixels_per_meter':self.floor.pixels_per_meter,'pixel_origin_m':self.floor.pixel_origin_m,
-                    'cameras':dict(self.floor.statuses),'validation':dict(self.error_m)}
+                    'cameras':dict(self.floor.statuses),'validation':dict(self.error_m),
+                    'validation_warnings':dict(self.validation_warnings),'floor_image_available':self.floor_image_available}
 
     def project(self,camera_id,bbox,size,feet_visible):
         with self.lock:
@@ -68,7 +92,9 @@ class CalibrationRegistry:
 
 
 registry=CalibrationRegistry()
-default_export=Path(__file__).resolve().parents[2]/'config'/'calibration-website.json'
+root=Path(__file__).resolve().parents[2]
+sample_export=root/'sample-videos'/'calibration (3).json'
+default_export=sample_export if sample_export.is_file() else root/'config'/'calibration-website.json'
 if default_export.is_file():
     try:
         registry.load(json.loads(default_export.read_text(encoding='utf-8')))
@@ -104,3 +130,10 @@ def validate_calibration(data: ValidationRequest):
 @router.get('')
 def calibration_status():
     return registry.snapshot()
+
+
+@router.get('/floor-image')
+def floor_image():
+    path=Path(__file__).resolve().parents[2]/'sample-videos'/'floorplan (2).svg'
+    if not path.is_file(): raise HTTPException(404,'Floor plan SVG not found')
+    return FileResponse(path,media_type='image/svg+xml')

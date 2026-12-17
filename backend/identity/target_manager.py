@@ -21,6 +21,7 @@ class Evidence:
     bbox: tuple[float, float, float, float]
     embedding: tuple[float, ...] | None = None
     crop_quality: float | None = None
+    feet_visible: bool | None = None
 
     def __post_init__(self):
         if not all(isinstance(x,str) and x.strip() for x in (self.observation_id,self.run_id,self.stream_session_id,self.camera_id)):
@@ -36,6 +37,8 @@ class Evidence:
             raise ValueError('invalid bbox')
         if self.crop_quality is not None and (not isfinite(self.crop_quality) or not 0 <= self.crop_quality <= 1):
             raise ValueError('crop quality must be between zero and one')
+        if self.feet_visible is not None and not isinstance(self.feet_visible,bool):
+            raise ValueError('feet visibility must be true, false or unknown')
         if self.embedding is not None:
             object.__setattr__(self,'embedding',normalize_embedding(self.embedding))
 
@@ -59,6 +62,7 @@ class TargetManager:
             self.run_id=None
             self.original_references=()
             self.members={}
+            self.membership_methods={}
             self.last_by_camera={}
             self.last_reliable_by_camera={}
             self.stream_progress={}
@@ -91,6 +95,7 @@ class TargetManager:
                     score=appearance_score(self.original_references,evidence.embedding)
                     if score is not None and score < .60:
                         self.members.pop(evidence.camera_id,None)
+                        self.membership_methods.pop(evidence.camera_id,None)
                         self.last_by_camera.pop(evidence.camera_id,None)
                         self.status='TRACKING' if self.members else 'RE_IDENTIFYING'
                         return True
@@ -113,6 +118,7 @@ class TargetManager:
             self.run_id=e.run_id
             self.original_references=(e.embedding,)
             self.members={e.camera_id:e.member}
+            self.membership_methods={e.camera_id:'selected'}
             self.last_by_camera={e.camera_id:e}
             self.last_reliable_by_camera={e.camera_id:e}
             self.history.clear()
@@ -146,6 +152,7 @@ class TargetManager:
     def invalidate_camera(self, camera_id):
         with self.lock:
             self.members.pop(camera_id,None)
+            self.membership_methods.pop(camera_id,None)
             self.last_by_camera.pop(camera_id,None)
             if not self.members:
                 self.status='LOST'
@@ -161,9 +168,23 @@ class TargetManager:
             if e.embedding is None or e.crop_quality is None or e.crop_quality<.7:
                 raise ValueError('candidate requires clear appearance evidence')
             self.members[e.camera_id]=e.member
+            self.membership_methods[e.camera_id]='automatic'
             self.last_by_camera[e.camera_id]=e
             self.last_reliable_by_camera[e.camera_id]=e
             self.status='TRACKING'
+            return self.snapshot()
+
+    def confirm_operator_match(self, observation_id, frame_id, source_time_s, max_age_s=.25):
+        """Explicit human confirmation; never trains or modifies the reference gallery."""
+        with self.lock:
+            e=self.observations.get(observation_id)
+            if not self.global_id or e is None or e.run_id!=self.run_id or e.frame_id!=frame_id or abs(e.source_time_s-source_time_s)>max_age_s:
+                raise ValueError('candidate does not match the displayed target run and frame')
+            progress=self.stream_progress.get((e.run_id,e.camera_id,e.stream_session_id))
+            if not progress or progress[1]-e.source_time_s>max_age_s:
+                raise ValueError('candidate is stale; pause and select the current frame')
+            result=self.confirm_gated_candidate(observation_id)
+            self.membership_methods[e.camera_id]='operator-confirmed'
             return self.snapshot()
 
     def snapshot(self):
@@ -174,4 +195,5 @@ class TargetManager:
                     'automatic_gallery_updates':False,
                     'cross_camera_auto_confirmation':False,
                     'memberships':[{'camera_id':cam,'stream_session_id':key[2],
-                                    'local_track_id':key[3],'segment_id':key[4]} for cam,key in self.members.items()]}
+                                    'local_track_id':key[3],'segment_id':key[4],
+                                    'association_method':self.membership_methods.get(cam)} for cam,key in self.members.items()]}

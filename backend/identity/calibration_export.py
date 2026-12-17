@@ -59,7 +59,10 @@ def import_export(data):
         if abs(cv2.contourArea(cv2.convexHull(target.astype(np.float32))))<1e-6:
             raise ValueError(f'{name}: floor points must be non-collinear')
         if isinstance(frame_size,dict): frame_size=(frame_size.get('width'),frame_size.get('height'))
-        polygon=cv2.convexHull(source.astype(np.float32)).reshape(-1,2)
+        coverage=camera.get('coverage_image_polygon')
+        polygon=_points(coverage,f'{name} coverage_image_polygon',3) if coverage is not None else cv2.convexHull(source.astype(np.float32)).reshape(-1,2)
+        if abs(cv2.contourArea(polygon.astype(np.float32)))<1e-6:
+            raise ValueError(f'{name}: coverage polygon must have nonzero area')
         calibration=Calibration(name,'website-export',tuple(tuple(row) for row in matrix),
                                 tuple(frame_size),tuple(map(tuple,polygon.tolist())),1.0,False)
         projected=cv2.perspectiveTransform(source.reshape(-1,1,2).astype(np.float64),
