@@ -20,3 +20,14 @@ sample-videos/observations_*.json
 /output.jpg
 /tracked_output.mp4
 /ai_engine/models/osnet_ain_x1_0_msmt17.onnx
+
+# Separate BoxMOT dependencies
+.venv-boxmot/
+
+# Large local datasets and generated media (keep sample calibration and SVG).
+/datasets/
+/output-videos/
+/sample-videos/*.mp4
+/sample-videos/*.avi
+/sample-videos/*.mov
+/sample-videos/*.mkv

@@ -1,70 +1,68 @@
-# TrackVision-AI
-TrackVision AI is an intelligent multi-camera monitoring prototype that uses YOLO for person detection, ByteTrack for tracking, and AI-assisted camera handoff to follow selected individuals across camera feeds through a real-time dashboard.
+# TrackX AI
 
-## Run locally
+TrackX AI is a recorded multi-camera tracking prototype. It detects people with YOLO, tracks them within each camera, and lets an operator select a person and show an estimated position on a calibrated floor map. The dashboard supports one to five recordings; the current sample calibration covers four cameras.
 
-Start the backend from the repository root in one PowerShell terminal:
+**Status:** This is a proof of concept. Cross-camera identity, synchronization and map accuracy have not been validated over the complete recordings. Automatic matching and multi-camera fusion require the documented timing and calibration gates; an operator can explicitly confirm a visible match. BoxMOT is distributed under the AGPL-3.0 license.
+
+## Setup on Windows
+
+Requirements: Python 3.11, Node.js and npm. From the repository root:
 
 ```powershell
-.\backend\.venv\Scripts\python.exe -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+py -3.11 -m venv .venv-boxmot
+.\.venv-boxmot\Scripts\python.exe -m pip install --upgrade pip
+.\.venv-boxmot\Scripts\python.exe -m pip install -r ai_engine\requirements.txt -r backend\requirements.txt -r ai_engine\requirements-boxmot.txt
+New-Item -ItemType Directory -Force ai_engine\models | Out-Null
+curl.exe -L --fail -o ai_engine\models\osnet_ain_x1_0_msmt17.onnx "https://huggingface.co/mprib/osnet-ain-x1-0-msmt17-onnx/resolve/306c3dca7875c91a7cbffe48dadc673de73fbb1b/osnet_ain_x1_0_msmt17.onnx?download=true"
+Get-FileHash ai_engine\models\osnet_ain_x1_0_msmt17.onnx -Algorithm SHA256
 ```
 
-If the backend virtual environment has not been created yet:
+The expected SHA-256 for the OSNet file is `f11a8fa82c3980f13f563210ddf197346bbd8d1bd0dca364c4ad6c4e39794116`. The YOLO11n weights (`yolo11n.pt`) are downloaded by Ultralytics on first use if absent. For CUDA, compatible NVIDIA drivers, CUDA-enabled PyTorch and ONNX Runtime are required; the CPU setup does not guarantee real-time throughput.
+
+In a second terminal, install the frontend:
 
 ```powershell
-py -m venv backend\.venv
-.\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+cd frontend
+npm ci
 ```
 
-Start the frontend from the `frontend` directory in a second terminal:
+## Run
+
+From the project root, start the backend:
 
 ```powershell
-Set-Location frontend
-npm install
+.\.venv-boxmot\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+In another terminal:
+
+```powershell
+cd frontend
 npm run dev
 ```
 
-Open the local URL printed by Vite (normally http://localhost:5173). The backend health endpoint is http://127.0.0.1:8000/.
-Camera entries in `config/cameras.json` are placeholders until their video sources are configured.
+Open the Vite URL, normally <http://127.0.0.1:5173>. Recordings are **not included** in the repository. Place consented recordings in `sample-videos/`, named `camera_1.mp4` through `camera_4.mp4`, or change the names under **Playback & calibration settings**. Camera 1 maps to `camera_1.mp4`, independently of any camera name burned into the video.
 
-## Three-camera recorded playback
+Start playback, pause at a clear person and click their box. To share the selected ID with another camera, visually verify the person and click that box; the match is marked as operator-confirmed. Clear the target to select someone else. The floor marker is estimated from the bottom of a detected box and may be absent where visibility or calibration is insufficient. The default preview samples one frame in five; full-frame processing is available in settings.
 
-The dashboard reads `sample-videos/cam1-new.mp4`, `cam2-new.mp4`, and
-`cam3-new.mp4`. Generate the sampled YOLO/ByteTrack observations and OSNet
-appearance candidates with the AI environment from the project root:
+The sample floor plan and calibration export are included. The recorded videos, model weights, downloaded datasets and generated outputs are excluded. Do not assume the sample calibration applies to different footage or camera positions. Provide measured synchronization and validation evidence before relying on automatic cross-camera confirmation or position fusion.
+
+## Project folders
+
+- `ai_engine/`: detection, local tracking, appearance and video processing.
+- `backend/`: FastAPI, target identity, playback, calibration and map positions.
+- `frontend/`: React dashboard.
+- `config/` and `sample-videos/`: camera configuration and sample floor calibration; add recordings locally.
+- `tools/`: tracker benchmark and labelled identity evaluation.
+- `docs/`: architecture checklist, handoff and [four-camera demo instructions](docs/FOUR_CAMERA_DEMO.md).
+
+## Tests
 
 ```powershell
-.\.venv\Scripts\python.exe -m ai_engine.analyze_recordings --output sample-videos\three-camera-analysis-dense-reid.json
+.\.venv-boxmot\Scripts\python.exe -m unittest discover -s backend -p 'test_*.py'
+.\.venv-boxmot\Scripts\python.exe -m unittest discover -s ai_engine\tests -p 'test_*.py'
+cd frontend
+npm run build
 ```
 
-The command refuses to overwrite an existing analysis. To reprocess the videos,
-move or rename the old analysis first. The local OSNet model described in
-`docs/POC_SHARED_HANDOFF.md` is required. Analysis samples every sixth frame;
-boxes and matches are estimates, not identity verification.
-
-In Three-Camera Playback, enter known recording start offsets, play or pause the
-recordings, and click the person’s box in Camera 1. Only this selected person
-and likely appearance matches can appear on the map. Likely matches are
-automatically linked only when the appearance evidence is sufficiently strong
-and unambiguous; they are not verified identities. Review each appearance
-candidate and confirm only tracks that show the same person. You can also click
-the person's box in Camera 2 or 3, or use the manual track-link controls, after
-verifying it is the same person. Selecting a new person clears prior links.
-The
-resulting playback IDs and links are browser-session state, separate from the
-backend's live Global Track ID registry. Play together starts the recordings
-using the entered offsets. Equal offsets do not prove synchronization.
-
-The included building plan is displayed by default. Calibrate each camera using
-at least four matching ground-plane reference points in the floor-plan panel.
-Without valid calibration, the map intentionally shows no position. When linked
-cameras have valid positions at the same playback instant, the first valid
-camera observation is used for one marker; this is not multi-camera sensor
-fusion. Walls are not automatically interpreted and paths are not guaranteed
-to avoid them. Playback identity links do not persist after a page reload.
-
-The clean-route view simplifies observed samples into straighter segments. For
-the bundled floor plan, dashed links connect gaps using manually configured wall
-and doorway geometry; these are estimates and are not observed movements. An
-uploaded replacement plan has no such geometry, so gaps are left disconnected.
-Use **Show raw trail** to inspect the original sampled history instead.
+Tests and synthetic demos do not establish real-world tracking accuracy. See [the architecture checklist](docs/ARCHITECTURE_CHECKLIST.md) for completed work and remaining validation.

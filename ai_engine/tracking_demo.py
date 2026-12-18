@@ -27,8 +27,8 @@ def main() -> None:
     parser.add_argument(
         "--tracker-type",
         choices=("bytetrack", "botsort"),
-        default="bytetrack",
-        help="Tracker preset to use (default: bytetrack)",
+        default="botsort",
+        help="Tracker preset to use (default: botsort)",
     )
     parser.add_argument(
         "--tracker-config",

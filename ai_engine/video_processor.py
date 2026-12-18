@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from ai_engine.appearance_extractor import AppearanceExtractor, crop_from_bbox
+from ai_engine.embedding_quality import QualityConfig, evaluate_embedding_quality
 from ai_engine.backend_client import BackendClient
 from ai_engine.detector import Detection
 from ai_engine.local_tracker import LocalTracker, Track, TrackerType
@@ -43,13 +44,14 @@ class VideoProcessor:
         camera_id: str,
         model_path: str = "yolo11n.pt",
         confidence_threshold: float = 0.25,
-        tracker_type: TrackerType = "bytetrack",
+        tracker_type: TrackerType = "botsort",
         tracker: LocalTracker | None = None,
         backend_url: str | None = None,
         recording_start_timestamp_utc: str | None = None,
         appearance_extractor: AppearanceExtractor | None = None,
         appearance_confidence_threshold: float = 0.6,
         appearance_interval_frames: int = 15,
+        appearance_quality_config: QualityConfig | None = None,
     ) -> None:
         if camera_id not in CAMERA_IDS:
             raise ValueError(f"camera_id must be one of {', '.join(CAMERA_IDS)}")
@@ -86,6 +88,7 @@ class VideoProcessor:
         self.appearance_extractor = appearance_extractor
         self.appearance_confidence_threshold = appearance_confidence_threshold
         self.appearance_interval_frames = appearance_interval_frames
+        self.appearance_quality_config = appearance_quality_config
         self._appearance_embeddings: dict[int, list[float]] = {}
         self._appearance_last_attempt_frame: dict[int, int] = {}
         self.backend_client = (
@@ -314,7 +317,20 @@ class VideoProcessor:
         if self.appearance_extractor is None:
             return {}
 
+        eligible = set()
         for track in tracks:
+            if self.appearance_quality_config is not None:
+                try:
+                    quality = evaluate_embedding_quality(
+                        frame, track.bbox_xyxy, track.confidence,
+                        [other.bbox_xyxy for other in tracks if other is not track],
+                        config=self.appearance_quality_config,
+                    )
+                except (TypeError, ValueError):
+                    continue
+                if not quality.accepted:
+                    continue
+            eligible.add(track.local_track_id)
             if (
                 not isfinite(track.confidence)
                 or track.confidence < self.appearance_confidence_threshold
@@ -345,6 +361,7 @@ class VideoProcessor:
             if (
                 track.confidence >= self.appearance_confidence_threshold
                 and track.local_track_id in self._appearance_embeddings
+                and track.local_track_id in eligible
             )
         }
 

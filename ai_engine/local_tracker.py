@@ -31,7 +31,7 @@ class LocalTracker:
         model_path: str = "yolo11n.pt",
         confidence_threshold: float = 0.1,
         tracker_config: str | Path | None = None,
-        tracker_type: TrackerType = "bytetrack",
+        tracker_type: TrackerType = "botsort",
     ) -> None:
         if not camera_id.strip():
             raise ValueError("camera_id must not be empty")

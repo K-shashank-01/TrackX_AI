@@ -30,7 +30,7 @@ class MultiCameraProcessor:
         recording_start_timestamp_utc: str | None = None,
         model_path: str = "yolo11n.pt",
         confidence_threshold: float = 0.25,
-        tracker_type: TrackerType = "bytetrack",
+        tracker_type: TrackerType = "botsort",
         appearance_extractor: AppearanceExtractor | None = None,
         appearance_confidence_threshold: float = 0.6,
         appearance_interval_frames: int = 15,
