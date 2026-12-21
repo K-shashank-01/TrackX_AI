@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from backend.identity.api import target_manager
 from backend.playback import PlaybackController
 
-router=APIRouter(prefix='/api/playback',tags=['five-camera playback'])
+router=APIRouter(prefix='/api/playback',tags=['multi-camera playback'])
 playback=PlaybackController(target_manager)
 VIDEO_DIR=Path(__file__).resolve().parent.parent/'sample-videos'
 
@@ -36,13 +36,13 @@ class PausePlayback(BaseModel):
 def start(data: StartPlayback):
     if data.device not in ('cpu','cuda:0'):
         raise HTTPException(422,'Device must be cpu or cuda:0')
-    if not 1<=len(data.files)<=5 or len(set(data.files))!=len(data.files):
-        raise HTTPException(422,'One to five distinct recording names are required')
+    if not data.files or len(set(data.files))!=len(data.files):
+        raise HTTPException(422,'At least one distinct recording per camera is required')
     paths={}
     for index,name in enumerate(data.files,1):
         if Path(name).name!=name or not name.lower().endswith('.mp4'):
             raise HTTPException(422,'Use MP4 filenames in sample-videos')
-        paths[f'CAM_0{index}']=VIDEO_DIR/name
+        paths[f'CAM_{index:02d}']=VIDEO_DIR/name
     try:
         run_id=playback.start(paths,data.tracker,data.device,
                               {key:value.model_dump() for key,value in data.timing.items()} if data.timing else None,

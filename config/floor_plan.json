@@ -1,6 +1,6 @@
 {
-  "image_url": null,
-  "image_name": null,
+  "image_url": "/api/floor-plan/image?version=1797835670329383600",
+  "image_name": "image.png",
   "rooms": [],
   "walkable_regions": [],
   "connections": [],

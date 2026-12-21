@@ -1,4 +1,4 @@
-"""Recorded, PTS-based five-camera playback feeding the selected-target manager."""
+"""Recorded, PTS-based multi-camera playback feeding the selected-target manager."""
 import base64
 from datetime import datetime, timezone
 import heapq
@@ -77,8 +77,8 @@ class PlaybackController:
     def start(self, paths, tracker_name='botsort', device='cpu', timing=None, frame_stride=5, start_time_s=0.0):
         if tracker_name not in ('botsort','deepocsort','bytetrack'):
             raise ValueError('unsupported tracker')
-        if not 1<=len(paths)<=5 or len({Path(path).resolve() for path in paths.values()})!=len(paths):
-            raise ValueError('one to five distinct camera recordings are required')
+        if not paths or len({Path(path).resolve() for path in paths.values()})!=len(paths):
+            raise ValueError('at least one distinct recording per camera is required')
         if isinstance(frame_stride,bool) or not isinstance(frame_stride,int) or not 1<=frame_stride<=30:
             raise ValueError('frame stride must be an integer between 1 and 30')
         if not isfinite(start_time_s) or start_time_s<0:
@@ -313,14 +313,14 @@ class PlaybackController:
                 self.position_time=None; self.last_position=None; self.trajectory=[]
                 self.position_visible=False
                 if self.filter: self.filter.reset()
-            candidates=[]
+            candidates=[]; stale_candidates=[]
             for member in target['memberships']:
                 camera=member['camera_id']; view=self.cameras.get(camera)
-                if not view or view.get('ended'): continue
-                if self.state=='running' and not self.pause_flag.is_set() and time.monotonic()-view.get('_updated_monotonic',0)>2:
-                    continue
+                if not view: continue
                 track=next((item for item in view['tracks'] if item['local_track_id']==member['local_track_id']),None)
-                if track is not None: candidates.append((camera,view,track))
+                if track is not None:
+                    stale=view.get('ended') or (self.state=='running' and not self.pause_flag.is_set() and time.monotonic()-view.get('_updated_monotonic',0)>2)
+                    (stale_candidates if stale else candidates).append((camera,view,track))
             position=None
             measurements=[]
             for camera,view,track in candidates:
@@ -353,11 +353,41 @@ class PlaybackController:
                         self.trajectory=self.trajectory[-1000:]
                     if self.position_time == stamp: position=self.last_position
             self.position_visible=position is not None
+            # A box bottom is only an estimate when the feet are obscured. Display
+            # it separately, never as a measurement or an input to the filter.
+            provisional=None; fallback_last=None
+            if position is None:
+                for camera,view,track in candidates:
+                    if not track.get('feet_visible',False):
+                        world=registry.project(camera,track['bbox_xyxy'],(view['width'],view['height']),True)
+                        if world is not None:
+                            provisional={'x_m':world[0],'y_m':world[1],'camera_id':camera,
+                                'source_time_s':track['source_time_s'],'status':'estimated; feet uncertain'}
+                            break
+                if self.last_position is None:
+                    for camera,view,track in stale_candidates:
+                        world=registry.project(camera,track['bbox_xyxy'],(view['width'],view['height']),True)
+                        if world is not None:
+                            fallback_last={'x_m':world[0],'y_m':world[1],'camera_id':camera,
+                                'source_time_s':track['source_time_s'],
+                                'status':'last seen; estimated feet' if not track.get('feet_visible',False) else 'last seen'}
+                            break
+            reason=None
+            if target['global_track_id'] and position is None:
+                if provisional: reason='Estimated position only: the person’s feet may be obscured.'
+                elif self.last_position or fallback_last: reason='Showing the last available position; the current camera frame is stale or the person is not visible.'
+                elif candidates:
+                    camera,view,track=candidates[0]
+                    if status.get('cameras',{}).get(camera)!='validated by supplied points':
+                        reason=f'{camera} has no validated calibration.'
+                    else: reason=f'{camera}: estimated foot point is outside calibrated coverage or cannot be projected.'
+                else: reason='Waiting for the selected person in an available camera frame.'
             if not candidates and target['global_track_id']:
                 target={**target,'identity_status':'LOST'}
             return {'run_id':self.run_id,'state':self.state,'paused':self.pause_flag.is_set(),
                     'error':self.error,'time_quality':self.time_quality,
                     'cameras':{camera:{key:value for key,value in view.items() if key!='_updated_monotonic'}
                                for camera,view in self.cameras.items()},'target':target,'position':position,
-                    'last_known_position':self.last_position if position is None else None,
+                    'last_known_position':(self.last_position or fallback_last) if position is None and not provisional else None,
+                    'provisional_position':provisional,'position_reason':reason,
                     'trajectory':list(self.trajectory)}

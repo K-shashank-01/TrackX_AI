@@ -24,6 +24,14 @@ def _points(value, name, minimum):
     return array
 
 
+def normalize_camera_id(value):
+    """Normalize numbered camera IDs without limiting the camera count."""
+    match=re.fullmatch(r'(?:cam|camera)_?0*(\d+)',str(value).strip(),re.IGNORECASE)
+    if not match or int(match.group(1))<1:
+        raise ValueError('camera ID must look like cam1, camera_1, or CAM_01')
+    return f'CAM_{int(match.group(1)):02d}'
+
+
 def import_export(data):
     """Return unvalidated cameras; export contains no independent error evidence."""
     if data.get('units') != 'meters' or data.get('axis') != 'x right, y down':
@@ -39,9 +47,7 @@ def import_export(data):
     if not isinstance(cameras,list): raise ValueError('cameras must be a list')
     calibrations={}; statuses={}
     for camera in cameras:
-        match=re.fullmatch(r'cam([1-5])', str(camera.get('id','')),re.IGNORECASE)
-        if not match: raise ValueError('camera IDs must be cam1 through cam5')
-        name=f'CAM_0{match.group(1)}'
+        name=normalize_camera_id(camera.get('id',''))
         if name in statuses: raise ValueError('duplicate camera ID')
         matrix=camera.get('H_image_to_meters')
         frame_size=camera.get('frame_size')

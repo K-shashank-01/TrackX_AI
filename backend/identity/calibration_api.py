@@ -8,29 +8,33 @@ import numpy as np
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from .calibration_export import import_export
+from .calibration_export import import_export, normalize_camera_id
 
 router=APIRouter(prefix='/api/calibration',tags=['calibration'])
 
 
 class CalibrationRegistry:
     def __init__(self):
-        self.lock=RLock(); self.floor=None; self.error_m={}; self.training={}; self.validation_warnings={}; self.floor_image_available=False
+        self.lock=RLock(); self.floor=None; self.error_m={}; self.training={}; self.validation_warnings={}; self.floor_image_available=False; self.floor_image_path=None
 
     def load(self,data):
         parsed=import_export(data)
         with self.lock:
             self.floor=parsed; self.error_m={}; self.validation_warnings={}
             sample_root=Path(__file__).resolve().parents[2]/'sample-videos'
+            self.floor_image_path=None
             try:
-                original=json.loads((sample_root/'calibration (3).json').read_text(encoding='utf-8'))
+                exports=list(sample_root.glob('calibration*.json')); images=list(sample_root.glob('*.svg'))
+                if len(exports)!=1 or len(images)!=1: raise ValueError('floor image is ambiguous')
+                original=json.loads(exports[0].read_text(encoding='utf-8'))
                 a=np.asarray(original['floor_vertices'],dtype=float); b=np.asarray(data['floor_vertices'],dtype=float)
-                self.floor_image_available=(sample_root/'floorplan (2).svg').is_file() and a.shape==b.shape and bool(np.allclose(a,b))
+                self.floor_image_available=a.shape==b.shape and bool(np.allclose(a,b))
+                if self.floor_image_available: self.floor_image_path=images[0]
             except (OSError,ValueError,TypeError,KeyError):
                 self.floor_image_available=False
-            self.training={f"CAM_0{str(c['id'])[-1]}":c.get('image_points',[]) for c in data['cameras']}
+            self.training={normalize_camera_id(c['id']):c.get('image_points',[]) for c in data['cameras']}
             for camera in data['cameras']:
-                name=f"CAM_0{str(camera['id'])[-1]}"
+                name=normalize_camera_id(camera['id'])
                 image=camera.get('validation_image_points') or []
                 ground=camera.get('validation_floor_points') or []
                 if not image and not ground: continue
@@ -93,8 +97,8 @@ class CalibrationRegistry:
 
 registry=CalibrationRegistry()
 root=Path(__file__).resolve().parents[2]
-sample_export=root/'sample-videos'/'calibration (3).json'
-default_export=sample_export if sample_export.is_file() else root/'config'/'calibration-website.json'
+sample_exports=list((root/'sample-videos').glob('calibration*.json'))
+default_export=sample_exports[0] if len(sample_exports)==1 else root/'config'/'calibration-website.json'
 if default_export.is_file():
     try:
         registry.load(json.loads(default_export.read_text(encoding='utf-8')))
@@ -134,6 +138,6 @@ def calibration_status():
 
 @router.get('/floor-image')
 def floor_image():
-    path=Path(__file__).resolve().parents[2]/'sample-videos'/'floorplan (2).svg'
-    if not path.is_file(): raise HTTPException(404,'Floor plan SVG not found')
+    path=registry.floor_image_path
+    if path is None or not path.is_file(): raise HTTPException(404,'Floor plan SVG not found')
     return FileResponse(path,media_type='image/svg+xml')
