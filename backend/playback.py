@@ -12,6 +12,12 @@ import cv2
 
 from backend.identity.target_manager import Evidence
 
+# Keep a local identity through brief missed detections; this is video time,
+# not a guarantee that a returning local ID still belongs to the same person.
+LOCAL_TRACK_GRACE_S=2.5
+REID_SAMPLE_INTERVAL=5
+POSSIBLE_MATCH_OBSERVATIONS=3
+
 
 def foot_point_is_usable(box, other_boxes, frame_size):
     """Approximate foot visibility from box geometry, independent of crop quality."""
@@ -182,7 +188,7 @@ class PlaybackController:
                 with self.target.lock:
                     membership=self.target.members.get(camera)
                     last=self.target.last_by_camera.get(camera)
-                if membership and last and not any(t.local_track_id==membership[3] for t in tracks) and stamp-last.source_time_s>.75:
+                if membership and last and not any(t.local_track_id==membership[3] for t in tracks) and stamp-last.source_time_s>LOCAL_TRACK_GRACE_S:
                     self.target.invalidate_camera(camera)
                 boxes=[tr.bbox_xyxy for tr in tracks]
                 items=[]; candidates=[]; candidate_ids={}
@@ -195,17 +201,22 @@ class PlaybackController:
                     if clipped[2]<=clipped[0] or clipped[3]<=clipped[1]:
                         continue
                     feet_usable=foot_point_is_usable(track.bbox_xyxy,boxes[:n]+boxes[n+1:],(w,h))
-                    feature=None; quality=0.0
+                    feature=None; quality=0.0; reference_reason=None
                     try:
                         result=evaluate_embedding_quality(frame,track.bbox_xyxy,track.confidence,
                                                           boxes[:n]+boxes[n+1:])
                         if result.accepted: quality=1.0
                         # Before selection, every clear current crop is selectable.
                         # Afterwards, appearance checks are sampled every five frames.
-                        if result.accepted and (self.target.global_id is None or index%5==0):
+                        if not result.accepted:
+                            reference_reason=', '.join(result.reasons)
+                        elif self.target.global_id is not None and index%REID_SAMPLE_INTERVAL!=0:
+                            reference_reason='appearance is not sampled on this frame'
+                        if result.accepted and (self.target.global_id is None or index%REID_SAMPLE_INTERVAL==0):
                             feature=extractor.extract(crop_from_bbox(frame,track.bbox_xyxy))
+                            if feature is None: reference_reason='appearance extraction failed'
                     except (ValueError,cv2.error):
-                        pass
+                        reference_reason='invalid person crop'
                     obs_id=f'{self.run_id}:{camera}:{streams[camera]}:{index}:{track.local_track_id}'
                     e=Evidence(obs_id,self.run_id,streams[camera],camera,track.local_track_id,0,index,
                                stamp,clipped,feature,quality,feet_usable)
@@ -218,7 +229,7 @@ class PlaybackController:
                         candidate_ids[e.member]=obs_id
                     items.append({'observation_id':obs_id,'local_track_id':track.local_track_id,
                                   'frame_id':index,'source_time_s':stamp,'bbox_xyxy':list(clipped),
-                                  'reference_available':feature is not None,'feet_visible':feet_usable,
+                                  'reference_available':feature is not None,'reference_reason':reference_reason,'feet_visible':feet_usable,
                                   'ingest_time_utc':ingest_time,'time_quality':self.time_quality})
                 shadow=None
                 if candidates and self.target.global_id and camera not in self.target.members:
@@ -229,11 +240,20 @@ class PlaybackController:
                         confirmed=dict(self.target.last_reliable_by_camera)
                         active=set(self.target.members)
                     calibration=registry.snapshot()
-                    ready=(len(candidates)==len(tracks) and self.time_verified and
-                           all(calibration.get('cameras',{}).get(cam)=='validated by supplied points' for cam in self.camera_ids))
+                    # A same-camera return has a common source clock. Other cameras
+                    # still require verified inter-camera timing; unrelated cameras
+                    # should not prevent a calibrated pair from matching.
+                    statuses=calibration.get('cameras',{})
+                    same_camera=confirmed.get(camera)
+                    same_ready=(not self.time_verified and same_camera is not None and
+                                camera not in active and statuses.get(camera)=='validated by supplied points')
+                    ready=(len(candidates)==len(tracks) and
+                           statuses.get(camera)=='validated by supplied points' and
+                           (self.time_verified or same_ready))
                     known=[]; joint_missing=False
                     if ready:
                         for other,prior in confirmed.items():
+                            if (not self.time_verified and other!=camera) or statuses.get(other)!='validated by supplied points': continue
                             view=self.cameras.get(other)
                             if view is None:
                                 if other in active and abs(stamp-prior.source_time_s)<=.05: joint_missing=True
@@ -242,16 +262,20 @@ class PlaybackController:
                             if pos is not None: known.append((prior.source_time_s,other,pos))
                             elif other in active and abs(stamp-prior.source_time_s)<=.05: joint_missing=True
                     latest=max(known,default=None,key=lambda entry:entry[0])
+                    skew=self.max_skew_s if self.time_verified else 0.0
                     epsilon=(registry.error_m[camera]['p95']+registry.error_m[latest[1]]['p95']+
-                             2.5*self.max_skew_s) if ready and latest else None
+                             2.5*skew) if ready and latest else None
                     shadow=self.associator.evaluate(camera,candidates,refs,
                         latest[2] if latest else None,latest[0] if latest else None,epsilon,
                         timing_verified=ready,calibration_verified=ready)
+                    shadow={**shadow,'sampled_at':stamp}
+                    if len(candidates)!=len(tracks):
+                        shadow['reason']='some visible people lack clear appearance samples; '+shadow.get('reason','')
                     if shadow.get('status')=='eligible':
                         chosen=next(c for c in candidates if c.key==shadow['key'])
                         joint=not joint_missing and all(reachable(pos,chosen.position_m,stamp-time_s,
                                   registry.error_m[camera]['p95']+registry.error_m[other]['p95']+
-                                  2.5*self.max_skew_s) is True
+                                  2.5*skew) is True
                                   for time_s,other,pos in known if other in active and abs(stamp-time_s)<=.05)
                         if joint:
                             self.target.confirm_gated_candidate(candidate_ids[chosen.key])
@@ -260,6 +284,20 @@ class PlaybackController:
                         for item in items:
                             if item['local_track_id']==shadow['key'][3]:
                                 item['candidate_score']=shadow['score']
+                elif self.target.global_id and camera not in self.target.members and index%REID_SAMPLE_INTERVAL!=0:
+                    # Preserve a recent tentative match between sampled frames,
+                    # only while that exact local track remains visible.
+                    previous=self.cameras.get(camera) or {}
+                    cached=previous.get('shadow_match') or {}
+                    key=cached.get('key')
+                    age=stamp-cached.get('sampled_at',stamp)
+                    if (cached.get('status')=='candidate' and key and 0<=age<=.5 and
+                            any(item['local_track_id']==key[3] for item in items)):
+                        shadow=cached
+                        for item in items:
+                            if item['local_track_id']==key[3]: item['candidate_score']=cached['score']
+                if self.target.global_id and camera not in self.target.members and shadow is None:
+                    shadow={'status':'unresolved','reason':'waiting for a clear sampled appearance' if tracks else 'no person detected'}
                 ok,jpeg=cv2.imencode('.jpg',frame,[int(cv2.IMWRITE_JPEG_QUALITY),75])
                 if not ok: raise ValueError(f'{camera}: could not encode preview')
                 h,w=frame.shape[:2]
@@ -305,9 +343,8 @@ class PlaybackController:
             from backend.identity.fusion import Position,fuse_positions
             target=self.target.snapshot()
             status=registry.snapshot()
-            all_calibrated=bool(self.camera_ids) and all(
-                status.get('cameras',{}).get(camera)=='validated by supplied points' for camera in self.camera_ids)
-            target={**target,'cross_camera_auto_confirmation':bool(self.time_verified and all_calibrated)}
+            calibrated=sum(status.get('cameras',{}).get(camera)=='validated by supplied points' for camera in self.camera_ids)
+            target={**target,'cross_camera_auto_confirmation':bool(self.time_verified and calibrated>=2)}
             if target['global_track_id']!=self.position_target:
                 self.position_target=target['global_track_id']; self.position_camera=None
                 self.position_time=None; self.last_position=None; self.trajectory=[]
@@ -362,8 +399,27 @@ class PlaybackController:
                         world=registry.project(camera,track['bbox_xyxy'],(view['width'],view['height']),True)
                         if world is not None:
                             provisional={'x_m':world[0],'y_m':world[1],'camera_id':camera,
-                                'source_time_s':track['source_time_s'],'status':'estimated; feet uncertain'}
+                                'source_time_s':track['source_time_s'],'status':'estimated; feet uncertain','reason':'Estimated position only: the person’s feet may be obscured.'}
                             break
+                # A repeated appearance match may be displayed as an estimate,
+                # but is not added to target memberships, filtering or history.
+                possibilities=[]
+                for camera,view in self.cameras.items():
+                    shadow=view.get('shadow_match') or {}
+                    key=shadow.get('key')
+                    stale=view.get('ended') or (self.state=='running' and not self.pause_flag.is_set() and time.monotonic()-view.get('_updated_monotonic',0)>2)
+                    if stale or not key or shadow.get('status')!='candidate' or shadow.get('observations',0)<POSSIBLE_MATCH_OBSERVATIONS: continue
+                    track=next((item for item in view['tracks'] if item['local_track_id']==key[3]),None)
+                    if track is None: continue
+                    world=registry.project(camera,track['bbox_xyxy'],(view['width'],view['height']),True)
+                    if world is not None:
+                        possibilities.append((shadow['score'],camera,track,world,shadow.get('reason','identity is unconfirmed')))
+                possibilities.sort(key=lambda item:item[0],reverse=True)
+                if provisional is None and possibilities and (len(possibilities)==1 or possibilities[0][0]-possibilities[1][0]>=.08):
+                    score,camera,track,world,why=possibilities[0]
+                    provisional={'x_m':world[0],'y_m':world[1],'camera_id':camera,
+                        'source_time_s':track['source_time_s'],'status':'possible identity match',
+                        'reason':f'Possible identity match, not confirmed: {why}.'}
                 if self.last_position is None:
                     for camera,view,track in stale_candidates:
                         world=registry.project(camera,track['bbox_xyxy'],(view['width'],view['height']),True)
@@ -374,16 +430,22 @@ class PlaybackController:
                             break
             reason=None
             if target['global_track_id'] and position is None:
-                if provisional: reason='Estimated position only: the person’s feet may be obscured.'
+                if provisional: reason=provisional['reason']
                 elif self.last_position or fallback_last: reason='Showing the last available position; the current camera frame is stale or the person is not visible.'
                 elif candidates:
                     camera,view,track=candidates[0]
                     if status.get('cameras',{}).get(camera)!='validated by supplied points':
                         reason=f'{camera} has no validated calibration.'
                     else: reason=f'{camera}: estimated foot point is outside calibrated coverage or cannot be projected.'
+                elif stale_candidates:
+                    camera,view,track=stale_candidates[0]
+                    if status.get('cameras',{}).get(camera)!='validated by supplied points':
+                        reason=f'{camera}: the frame is old and the camera has no validated calibration.'
+                    else:
+                        reason=f'{camera}: the frame is old and the estimated foot point is outside calibrated coverage or cannot be projected.'
                 else: reason='Waiting for the selected person in an available camera frame.'
             if not candidates and target['global_track_id']:
-                target={**target,'identity_status':'LOST'}
+                target={**target,'identity_status':'STALE' if stale_candidates else 'LOST'}
             return {'run_id':self.run_id,'state':self.state,'paused':self.pause_flag.is_set(),
                     'error':self.error,'time_quality':self.time_quality,
                     'cameras':{camera:{key:value for key,value in view.items() if key!='_updated_monotonic'}

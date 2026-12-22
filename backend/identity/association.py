@@ -24,9 +24,9 @@ class CandidateAssociator:
 
     def evaluate(self,camera_id,candidates,references,last_position=None,last_time_s=None,
                  epsilon_m=None,timing_verified=False,calibration_verified=False):
-        if len(references)<5:
+        if not references:
             self.previous.pop(camera_id,None)
-            return {'status':'unresolved','reason':'at least five verified references are required'}
+            return {'status':'unresolved','reason':'select a person to create a reference'}
         scores={}; by_key={}; spatially_valid={}
         for c in candidates:
             if not isfinite(c.quality) or c.quality<.7 or c.embedding is None: continue
@@ -48,7 +48,12 @@ class CandidateAssociator:
                      and previous[2] is not None and 0<time_s-previous[2]<=1.0)
         count=previous[1]+1 if consecutive else 1
         self.previous[camera_id]=(key,count,time_s)
-        can_confirm=(timing_verified and calibration_verified and spatially_valid[key] and count>=self.observations)
+        can_confirm=(len(references)>=5 and timing_verified and calibration_verified and spatially_valid[key] and count>=self.observations)
+        reasons=[]
+        if len(references)<5: reasons.append('at least five verified references required for confirmation')
+        if not timing_verified: reasons.append('camera timing not verified')
+        if not calibration_verified or not spatially_valid[key]: reasons.append('validated position evidence unavailable')
+        if count<self.observations: reasons.append('waiting for repeated observations')
         return {'status':'eligible' if can_confirm else 'candidate','key':key,'score':score,
                 'margin':gap,'observations':count,'confirmed':False,
-                'reason':'requires backend joint consistency checks' if can_confirm else 'timing, calibration or repeated evidence incomplete'}
+                'reason':'requires backend joint consistency checks' if can_confirm else '; '.join(reasons)}

@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 
 const API = "http://127.0.0.1:8000";
-type Track = { observation_id: string; local_track_id: number; frame_id: number; source_time_s: number; bbox_xyxy: number[]; reference_available: boolean; candidate_score?:number };
-type View = { width: number; height: number; image_base64: string; video_time_s: number; tracks: Track[]; ended?: boolean };
+type Track = { observation_id: string; local_track_id: number; frame_id: number; source_time_s: number; bbox_xyxy: number[]; reference_available: boolean; reference_reason?:string | null; candidate_score?:number };
+type View = { width: number; height: number; image_base64: string; video_time_s: number; tracks: Track[]; ended?: boolean; shadow_match?:{status:string; reason?:string; observations?:number} | null };
 type Target = { global_track_id: string | null; identity_status: string; reference_count: number; gallery_ready: boolean; cross_camera_auto_confirmation:boolean; memberships: { camera_id: string; local_track_id: number; association_method?:string }[] };
 type Position = {x_m:number; y_m:number; camera_id:string; status:string; break_before:boolean};
 type State = { state: string; paused: boolean; error: string | null; time_quality: string; cameras: Record<string, View>; target: Target; position:Position | null; provisional_position?:Position | null; position_reason?:string | null; last_known_position?:Position | null; trajectory:Position[] };
@@ -45,7 +45,7 @@ export function RunPlayback() {
     .then(() => setMessage("Starting playback. Video-relative times are not synchronized."))
     .catch(error => setMessage(error.message));
   const select = async (track: Track) => {
-    if (!track.reference_available) { setMessage("Wait for a clear, sampled person box before selecting."); return; }
+    if (!track.reference_available) { setMessage(`Cannot select this frame: ${(track.reference_reason || "clear appearance sample unavailable").replace(/_/g," ")}. Try another frame.`); return; }
     try {
       await request("/api/playback/pause", {paused:true});
       const target = await request(state?.target.global_track_id ? "/api/target/confirm-visible-match" : "/api/target/select", {observation_id:track.observation_id,frame_id:track.frame_id,source_time_s:track.source_time_s});
@@ -125,6 +125,7 @@ export function RunPlayback() {
                 return <button key={track.observation_id} className={`detection-box ${selected ? "is-selected" : ""}`} title={selectedId ? "Confirm this is the selected person" : "Select this person"} aria-label={`${selectedId ? 'Confirm match for' : 'Select'} person ${track.local_track_id} in ${camera}`} onClick={() => !selected && void select(track)} style={{left:`${x1/view.width*100}%`,top:`${y1/view.height*100}%`,width:`${(x2-x1)/view.width*100}%`,height:`${(y2-y1)/view.height*100}%`}}><span>{selected ? `${selectedId}${membership?.association_method==='operator-confirmed' ? ' · manual' : ''}` : track.candidate_score !== undefined ? `Possible ${track.candidate_score.toFixed(2)}` : `Local ${track.local_track_id}`}</span></button>;
               })}
             </div></div> : <div className="feed-empty"><span className="feed-empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 5-3v10l-5-3"/></svg></span><strong>No video yet</strong><span>Start playback to view this camera</span></div>}
+            {selectedId && view?.shadow_match?.reason && <small className="reference-action">Matching: {view.shadow_match.reason}</small>}
             {view?.tracks.filter(t => t.reference_available && state?.target.memberships.some(m => m.camera_id===camera && m.local_track_id===t.local_track_id)).map(t => <button className="text-button reference-action" key={`ref-${t.observation_id}`} onClick={() => void addReference(t)}>+ Add verified reference</button>)}
           </article>;
         })}</div>
@@ -141,7 +142,7 @@ export function RunPlayback() {
             {!state?.position && state?.last_known_position && <circle cx={mapPoint(state.last_known_position.x_m,state.last_known_position.y_m).split(",")[0]} cy={mapPoint(state.last_known_position.x_m,state.last_known_position.y_m).split(",")[1]} r="6" fill="none" stroke="#e1b25f" strokeWidth="2" strokeDasharray="3 2" />}
           </svg> : <div className="map-empty">Import a floor map to get started</div>}
         </div>
-        <div className="map-meta"><span className={`map-dot ${state?.position ? "is-active" : "is-warning"}`} /><span>{state?.position ? `Observed in ${state.position.camera_id}` : state?.provisional_position ? `Estimated in ${state.provisional_position.camera_id}` : state?.last_known_position ? `Last seen in ${state.last_known_position.camera_id}` : "Position unavailable"}</span></div>
+        <div className="map-meta"><span className={`map-dot ${state?.position ? "is-active" : "is-warning"}`} /><span>{state?.position ? `Observed in ${state.position.camera_id}` : state?.provisional_position ? `${state.provisional_position.status === "possible identity match" ? "Possible match" : "Estimated"} in ${state.provisional_position.camera_id}` : state?.last_known_position ? `Last seen in ${state.last_known_position.camera_id}` : "Position unavailable"}</span></div>
         <div className="map-calibration"><div><span>Camera calibration</span><strong>{verified} / {files.length} checked</strong></div><div className="calibration-chips">{files.map((_,index) => { const i=index+1; const value=floor?.cameras[cameraId(i)]; const ok=value?.startsWith("validated"); return <span className={ok ? "cal-chip is-verified" : "cal-chip"} key={i} title={value || "No calibration loaded"}>C{i}</span>; })}</div></div>
         <div className="map-hint"><span aria-hidden="true">i</span><p>{state?.position ? "Showing the observed position." : state?.position_reason || "Select a person to show their position."}</p></div>
       </aside>
