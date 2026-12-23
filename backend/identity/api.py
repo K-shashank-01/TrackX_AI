@@ -1,5 +1,6 @@
 """Additive, isolated selected-target API; no automatic cross-camera confirmation."""
 from fastapi import APIRouter, HTTPException
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from backend.event_manager import event_manager
 from .target_manager import Evidence, TargetManager
@@ -52,7 +53,8 @@ def submit_evidence(item: TargetEvidence):
 @router.post('/select')
 async def select_target(selection: Selection):
     try:
-        snapshot=target_manager.select(selection.observation_id,selection.frame_id,selection.source_time_s)
+        await run_in_threadpool(target_manager.prepare_reference,selection.observation_id)
+        snapshot=target_manager.select(selection.observation_id,selection.frame_id,selection.source_time_s,max_age_s=.75)
         await event_manager.publish({'event_type':'target_state',**snapshot})
         return snapshot
     except ValueError as error:
@@ -62,6 +64,7 @@ async def select_target(selection: Selection):
 @router.post('/verified-references')
 async def add_verified_reference(reference: Reference):
     try:
+        await run_in_threadpool(target_manager.prepare_reference,reference.observation_id)
         count=target_manager.add_verified_reference(reference.observation_id)
         await event_manager.publish({'event_type':'target_state',**target_manager.snapshot()})
         return {'reference_count':count}
@@ -72,6 +75,7 @@ async def add_verified_reference(reference: Reference):
 @router.post('/confirm-visible-match')
 async def confirm_visible_match(selection: Selection):
     try:
+        await run_in_threadpool(target_manager.prepare_reference,selection.observation_id)
         snapshot=target_manager.confirm_operator_match(selection.observation_id,selection.frame_id,selection.source_time_s)
         await event_manager.publish({'event_type':'target_state',**snapshot})
         return snapshot

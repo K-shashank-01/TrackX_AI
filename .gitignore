@@ -28,6 +28,8 @@ sample-videos/observations_*.json
 /datasets/
 /output-videos/
 /sample-videos/*.mp4
+/sample_videos/*.mp4
+/*.mp4
 /sample-videos/*.avi
 /sample-videos/*.mov
 /sample-videos/*.mkv

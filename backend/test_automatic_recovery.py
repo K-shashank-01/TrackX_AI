@@ -19,7 +19,11 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn('five verified references',result['reason'])
     def test_ambiguous_appearance_never_suggests(self):
         a=CandidateAssociator(); candidates=[Candidate(('r','C2','s',i,0),V,(1,1),1,.9) for i in (1,2)]
-        self.assertEqual(a.evaluate('C2',candidates,(V,))['status'],'unresolved')
+        result=a.evaluate('C2',candidates,(V,))
+        self.assertEqual(result['status'],'unresolved')
+        self.assertIn('competing',result['reason'])
+        weak=a.evaluate('C2',candidates,([0.,1.]+[0.]*510,))
+        self.assertIn('below',weak['reason'])
     def test_possible_map_marker_is_not_confirmed_or_recorded(self):
         manager=TargetManager(); manager.record(evidence(camera='CAM_01')); manager.select('1',1,1.)
         manager.invalidate_camera('CAM_01')
@@ -36,6 +40,9 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(state['provisional_position']['status'],'possible identity match')
         self.assertIsNone(state['position']); self.assertEqual(state['trajectory'],[])
         self.assertEqual(state['target']['memberships'],[])
+        controller.cameras['CAM_02']['tracks'][0]['feet_visible']=False
+        with patch('backend.identity.calibration_api.registry',Registry()):
+            self.assertIsNone(controller.snapshot()['provisional_position'])
     def test_stale_outside_coverage_explains_both_failures(self):
         manager=TargetManager(); manager.record(evidence(camera='CAM_01')); manager.select('1',1,1.)
         controller=PlaybackController(manager); controller.state='running'; controller.camera_ids=('CAM_01',)

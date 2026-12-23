@@ -37,6 +37,39 @@ def fuse_positions(positions, max_skew_s=.05, disagreement_m=1.0):
             'excluded_camera_ids':[p.camera_id for p in valid if p not in consistent]}
 
 
+class MotionGate:
+    """Check measured walking motion before updating the position filter."""
+    def __init__(self):
+        self.pending = None
+
+    def accept(self, last, camera, point, stamp, aligned):
+        if last is None:
+            self.pending = None
+            return True
+        dt = stamp - last['source_time_s']
+        changed = camera != last['camera_id']
+        if not changed or aligned:
+            # Allow half a metre of box/calibration jitter in addition to walking.
+            distance = math.dist(point, (last['raw_x_m'], last['raw_y_m']))
+            if dt < 0 or distance > .5 + 2.5 * dt:
+                self.pending = None
+                return False
+            if not changed and dt <= 1:
+                self.pending = None
+                return True
+        # Never infer speed between unrelated clocks. Require a stable new
+        # sequence and start a separate segment for a camera handoff.
+        count = 1
+        if self.pending and self.pending[0] == camera:
+            _, prev, t, n = self.pending
+            if stamp <= t:
+                return False
+            if stamp-t <= 1 and math.dist(point, prev) <= .5 + 2.5*(stamp-t):
+                count = n+1
+        self.pending = (camera, point, stamp, count) if count < 3 else None
+        return count >= 3
+
+
 class PositionFilter:
     def __init__(self, max_gap_s=3.0, process_noise=1.0):
         self.max_gap_s=max_gap_s

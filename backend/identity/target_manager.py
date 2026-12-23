@@ -1,6 +1,6 @@
 """Bounded, in-memory single-target state. Cross-camera confirmation is gated."""
 from collections import OrderedDict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 from threading import RLock
 from uuid import uuid4
@@ -22,6 +22,7 @@ class Evidence:
     embedding: tuple[float, ...] | None = None
     crop_quality: float | None = None
     feet_visible: bool | None = None
+    torso: tuple[float,float,float] | None = None
 
     def __post_init__(self):
         if not all(isinstance(x,str) and x.strip() for x in (self.observation_id,self.run_id,self.stream_session_id,self.camera_id)):
@@ -58,9 +59,11 @@ class TargetManager:
     def clear(self):
         with self.lock:
             self.observations.clear()
+            self.pending_crops=OrderedDict()
             self.global_id=None
             self.run_id=None
             self.original_references=()
+            self.selected_evidence=None
             self.members={}
             self.membership_methods={}
             self.last_by_camera={}
@@ -69,7 +72,24 @@ class TargetManager:
             self.history=deque(maxlen=self.max_history)
             self.status='LOST'
 
-    def record(self, evidence):
+    def prepare_reference(self, observation_id):
+        """Run on a request worker without blocking playback or holding the state lock."""
+        with self.lock:
+            e=self.observations.get(observation_id)
+            pending=self.pending_crops.get(observation_id)
+        if e is None or e.embedding is not None or pending is None:
+            return
+        crop,extractor=pending
+        feature=extractor.extract(crop)
+        if feature is None:
+            raise ValueError('Appearance extraction failed for this crop')
+        with self.lock:
+            if self.observations.get(observation_id) is not e:
+                raise ValueError('Displayed observation expired or playback changed')
+            self.observations[observation_id]=replace(e,embedding=feature)
+            self.pending_crops.pop(observation_id,None)
+
+    def record(self, evidence, pending=None):
         with self.lock:
             existing=self.observations.get(evidence.observation_id)
             if existing is not None:
@@ -85,6 +105,10 @@ class TargetManager:
                 raise ValueError('stale or out-of-order observation; use a new stream session on seek')
             self.stream_progress[stream]=(evidence.frame_id,evidence.source_time_s)
             self.observations[evidence.observation_id]=evidence
+            if pending is not None:
+                self.pending_crops[evidence.observation_id]=pending
+                while len(self.pending_crops)>min(self.max_observations,128):
+                    self.pending_crops.popitem(last=False)
             while len(self.observations)>self.max_observations:
                 self.observations.popitem(last=False)
             if self.run_id == evidence.run_id and self.members.get(evidence.camera_id)==evidence.member:
@@ -107,16 +131,23 @@ class TargetManager:
     def select(self, observation_id, frame_id, source_time_s, max_age_s=.25):
         with self.lock:
             e=self.observations.get(observation_id)
-            if e is None or e.frame_id != frame_id or abs(e.source_time_s-source_time_s)>max_age_s:
+            if e is None or e.frame_id != frame_id or abs(e.source_time_s-source_time_s)>1e-6:
                 raise ValueError('selection is stale or does not identify a cached observation')
             if e.embedding is None or e.crop_quality is None or e.crop_quality < .7:
-                raise ValueError('selection requires a clear reference embedding')
+                raise ValueError('Crop unavailable or expired. Click a clear, unobstructed box.')
             latest=max((item.source_time_s for item in self.observations.values() if item.run_id==e.run_id and item.camera_id==e.camera_id and item.stream_session_id==e.stream_session_id),default=e.source_time_s)
             if latest-e.source_time_s>max_age_s:
                 raise ValueError('selection refers to an old frame')
+            for newer in reversed(self.observations.values()):
+                if newer is e: break
+                if newer.member!=e.member: continue
+                score=appearance_score((e.embedding,),newer.embedding)
+                if score is not None and score<.60:
+                    raise ValueError('Appearance changed since the displayed frame. Select the current person again.')
             self.global_id='G'+uuid4().hex[:12]
             self.run_id=e.run_id
             self.original_references=(e.embedding,)
+            self.selected_evidence=e
             self.members={e.camera_id:e.member}
             self.membership_methods={e.camera_id:'selected'}
             self.last_by_camera={e.camera_id:e}
@@ -178,11 +209,11 @@ class TargetManager:
         """Explicit human confirmation; never trains or modifies the reference gallery."""
         with self.lock:
             e=self.observations.get(observation_id)
-            if not self.global_id or e is None or e.run_id!=self.run_id or e.frame_id!=frame_id or abs(e.source_time_s-source_time_s)>max_age_s:
+            if not self.global_id or e is None or e.run_id!=self.run_id or e.frame_id!=frame_id or abs(e.source_time_s-source_time_s)>1e-6:
                 raise ValueError('candidate does not match the displayed target run and frame')
             progress=self.stream_progress.get((e.run_id,e.camera_id,e.stream_session_id))
             if not progress or progress[1]-e.source_time_s>max_age_s:
-                raise ValueError('candidate is stale; pause and select the current frame')
+                raise ValueError('Candidate expired. Click the current box again.')
             result=self.confirm_gated_candidate(observation_id)
             self.membership_methods[e.camera_id]='operator-confirmed'
             return self.snapshot()

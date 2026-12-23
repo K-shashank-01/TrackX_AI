@@ -22,7 +22,7 @@ class Timing(BaseModel):
 class StartPlayback(BaseModel):
     files: list[str] = ['camera_1.mp4','camera_2.mp4','camera_3.mp4','camera_4.mp4']
     tracker: str = 'botsort'
-    device: str = 'cpu'
+    device: str = 'cuda:0'
     timing: dict[str,Timing] | None = None
     frame_stride: int = Field(default=5,ge=1,le=30)
     start_time_s: float = Field(default=0,ge=0,allow_inf_nan=False)

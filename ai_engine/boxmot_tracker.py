@@ -21,6 +21,8 @@ class BoxMOTTracker:
                 raise ValueError('A local pretrained ReID model is required')
             if str(reid_model).lower().endswith('.onnx'):
                 os.environ['BOXMOT_REID_BACKEND']='onnxruntime'
+                if device.startswith('cuda'):
+                    os.environ.setdefault('BOXMOT_REID_ORT_BUCKETS','1,2,4')
             config=ReIDConfig(model=str(reid_model),device=device,allow_download=False)
             tracker_factory=lambda: create_tracker(tracker_type,backend='python',use_embeddings=True,reid=config)
         self._factory=tracker_factory
@@ -67,8 +69,13 @@ class BoxMOTLocalTracker:
         self.frame_id=0
 
     def track(self, frame, inference_size=640):
-        result=self.detector.predict(frame,classes=[0],conf=self.confidence_threshold,
-                                     imgsz=inference_size,device=self.device,verbose=False)[0]
+        return self.update_detection(frame,self.detect([frame],inference_size)[0])
+
+    def detect(self, frames, inference_size=640):
+        return self.detector.predict(frames,classes=[0],conf=self.confidence_threshold,
+                                     imgsz=inference_size,device=self.device,verbose=False)
+
+    def update_detection(self, frame, result):
         dets=result.boxes.data.cpu().numpy() if result.boxes is not None else np.empty((0,6))
         tracks=self.adapter.update(frame,dets,self.frame_id)
         self.frame_id+=1

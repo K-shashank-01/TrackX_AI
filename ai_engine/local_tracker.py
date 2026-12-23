@@ -32,6 +32,7 @@ class LocalTracker:
         confidence_threshold: float = 0.1,
         tracker_config: str | Path | None = None,
         tracker_type: TrackerType = "botsort",
+        device: str | None = None,
     ) -> None:
         if not camera_id.strip():
             raise ValueError("camera_id must not be empty")
@@ -43,6 +44,7 @@ class LocalTracker:
         self.camera_id = camera_id
         self.confidence_threshold = confidence_threshold
         self.tracker_type = tracker_type
+        self.device = device
         self.tracker_config = (
             tracker_config
             if tracker_config is not None
@@ -75,6 +77,7 @@ class LocalTracker:
             source=frame,
             persist=True,
             tracker=self.tracker_config,
+            device=self.device,
             classes=[0],
             conf=self.confidence_threshold,
             imgsz=inference_size,
