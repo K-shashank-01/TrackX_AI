@@ -28,7 +28,7 @@ function App() {
   }, []);
 
   return <div className="app">
-    <header className="topbar"><div className="brand"><span className="brand-icon">TX</span><div><h1>TrackX <span>AI</span></h1><p>RECORDED CAMERAS</p></div></div><div className="topbar-right"><span className={`connection-pill ${connected ? "connected" : ""}`}><span />{connected ? "System connected" : "System offline"}</span></div></header>
+    <header className="topbar"><div className="brand"><span className="brand-icon">TX</span><div><h1>TrackX <span>AI</span></h1><p>MULTI-CAMERA TRACKING</p></div></div><div className="topbar-right"><span className={`connection-pill ${connected ? "connected" : ""}`}><span />{connected ? "System connected" : "System offline"}</span></div></header>
     <main className="dashboard">
 
       <RunPlayback />

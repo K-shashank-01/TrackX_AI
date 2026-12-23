@@ -1,10 +1,11 @@
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import json
 from pydantic import BaseModel
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -26,9 +27,22 @@ from backend.identity.api import target_manager
 from backend.identity.target_manager import Evidence
 from backend.playback_api import router as playback_router
 from backend.identity.calibration_api import router as calibration_router
+from backend import live_api, live_gateway
+
+
+@asynccontextmanager
+async def lifespan(app):
+    live_gateway.start_gateway()
+    try:
+        yield
+    finally:
+        if live_api.active():
+            live_api.playback.stop()
+        live_gateway.stop_gateway()
 
 
 app = FastAPI(
+    lifespan=lifespan,
     title="TrackX AI Backend",
     description="Backend API for multi-camera person tracking",
     version="0.1.0"
@@ -37,6 +51,23 @@ app = FastAPI(
 app.include_router(selected_target_router)
 app.include_router(playback_router)
 app.include_router(calibration_router)
+app.include_router(live_gateway.router)
+app.include_router(live_api.router)
+
+
+@app.middleware("http")
+async def local_live_dashboard(request: Request, call_next):
+    # Shared playback/selection routes can also carry live images and identity data.
+    private = live_gateway.enabled() or live_api.playback.live_calibration is not None
+    if private and request.method != "OPTIONS":
+        try:
+            live_gateway.dashboard_only(request)
+        except HTTPException:
+            return Response(status_code=403)
+    response = await call_next(request)
+    if private:
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 app.add_middleware(
     CORSMiddleware,
@@ -300,6 +331,12 @@ async def receive_observation(observation: ObservationEvent):
 
 @app.websocket("/ws/events")
 async def websocket_events(websocket: WebSocket):
+    if live_gateway.enabled() or live_api.playback.live_calibration is not None:
+        try:
+            live_gateway.dashboard_only(websocket)
+        except HTTPException:
+            await websocket.close(code=1008)
+            return
     await event_manager.connect(websocket)
     await websocket.send_json({'event_type':'target_state',**target_manager.snapshot()})
 

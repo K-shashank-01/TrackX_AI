@@ -1,5 +1,7 @@
 # TrackX AI
 
+**Live camera pilot** — Follow the [private network setup and verification guide](streaming/README.md) to pair up to three phones. Live publishing is disabled by default. The existing launcher still starts recorded playback without MediaMTX. The local tag `v0.2-recorded-tracking` preserves the recorded code at `36bed36`. Keep separate backups of untracked media and model weights.
+
 TrackX AI is a recorded multi-camera tracking prototype. It detects people with YOLO, tracks them within each camera, and lets an operator select a person and show an estimated position on a calibrated floor map. The dashboard supports one to five recordings; the current sample calibration covers four cameras.
 
 **Status:** This is a proof of concept. Cross-camera identity, synchronization and map accuracy have not been validated over the complete recordings. Automatic matching and multi-camera fusion require the documented timing and calibration gates; an operator can explicitly confirm a visible match. BoxMOT is distributed under the AGPL-3.0 license.

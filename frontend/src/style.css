@@ -176,3 +176,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .workspace .feed-area > .panel-title { padding: 6px 0 10px; min-height: 0; }
   .workspace .feed-image, .workspace .feed-empty { height: clamp(155px,calc((100vh - 458px) / 2),380px); }
 }
+.source-switch, .live-tools, .live-tools form, .live-invite, .live-stats {
+  display:flex; align-items:center; flex-wrap:wrap; gap:10px; font-size:13px;
+}
+.source-switch, .live-tools {padding:10px 18px; border-bottom:1px solid #26384a;}
+.source-switch button[aria-pressed=true] {background:#174679;color:white;opacity:1;}
+.live-tools input, .live-tools select {background:#0b1927;border:1px solid #35516a;color:white;border-radius:8px;padding:10px;max-width:100%;}
+.live-invite {flex-basis:100%;gap:20px;}
+.live-invite p {margin:8px 0;}
+.live-stats {padding:8px 12px; justify-content:space-between;}
+.live-stats a {color:#8ecaff;}

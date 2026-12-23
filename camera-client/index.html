@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>TrackX Camera</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; color:#eef5ff; background:#08121e; font:16px/1.45 system-ui,sans-serif }
+  main { max-width:580px; margin:auto; padding:24px 18px calc(24px + env(safe-area-inset-bottom)) }
+  header,section { display:flex; gap:10px; align-items:center }
+  header strong { background:#337bdb; padding:9px; border-radius:12px; font-size:17px }
+  h1 { font-size:22px; margin:0 }
+  h2 { font-size:18px; overflow-wrap:anywhere; margin-bottom:6px }
+  #status { color:#8fc7ff; margin-top:0 }
+  #status[data-on] { color:#65e8bf }
+  video { display:block; width:100%; height:43dvh; min-height:150px; border-radius:16px; background:#04090e; object-fit:contain }
+  small { display:block; margin:10px 0 20px; color:#a6bed6 }
+  button { flex:1; min-height:52px; padding:10px; border:0; border-radius:12px; color:white; font:600 16px system-ui; background:#226ace }
+  button:disabled { opacity:.45 }
+  #stop { background:#a93143 }
+  #swap { background:#233850 }
+  footer { color:#a6bed6; margin-top:16px; font-size:14px }
+  @media(orientation:landscape) and (max-height:540px){
+    main { max-width:none; padding:12px; display:grid; grid-template-columns:55% 1fr; gap:8px }
+    video { grid-area:1/1/8/2; height:90dvh }
+    h2,p,small,footer { margin:0 }
+  }
+</style>
+<main>
+  <header><strong>TX</strong><h1>TrackX Camera</h1></header>
+  <h2 id="camera">Pairing with laptop</h2>
+  <p id="status" role="status">Checking invitation…</p>
+  <video autoplay playsinline muted></video>
+  <small id="quality">Video only · No microphone access</small>
+  <section>
+    <button id="start" disabled>Start streaming</button>
+    <button id="swap" hidden>Switch camera</button>
+    <button id="stop" hidden>Stop streaming</button>
+  </section>
+  <footer>Video goes to the paired laptop for tracking. Stream only with permission. Keep this page visible and the phone unlocked.</footer>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const video = document.querySelector("video");
+let token, stream, peer, retryTimer, watchdog, generation = 0, retries = 0;
+let facing = "environment", cleanup = Promise.resolve();
+function statusText(message,on=false) {
+  $("status").textContent = message;
+  $("status").toggleAttribute("data-on",on);
+}
+async function pair() {
+  const code = location.hash.slice(1);
+  history.replaceState(null,"",location.pathname);
+  if (!window.isSecureContext || !navigator.mediaDevices || !window.RTCPeerConnection) {
+    statusText("Open the trusted HTTPS link in Safari or Chrome.");
+    return;
+  }
+  try {
+    if (!code) throw Error();
+    const response = await fetch("/pair", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code})});
+    if (!response.ok) throw Error();
+    const data = await response.json();
+    token = data.token;
+    $("camera").textContent = data.camera + " · " + data.name;
+    statusText("Paired. Ready to stream.");
+    $("start").disabled = false;
+  } catch {
+    $("camera").textContent = "Pairing failed";
+    statusText("Check Wi-Fi and scan a fresh code from the dashboard.");
+  }
+}
+function closePeer() {
+  clearTimeout(watchdog);
+  clearTimeout(retryTimer);
+  peer?.close();
+  peer = null;
+}
+function stop(message="Streaming stopped.") {
+  generation++;
+  closePeer();
+  stream?.getTracks().forEach(t=>t.stop());
+  stream = null;
+  video.srcObject = null;
+  $("start").hidden = false;
+  $("stop").hidden = $("swap").hidden = true;
+  $("quality").textContent = "Video only · No microphone access";
+  statusText(message);
+  if (token) cleanup = fetch("/whip",{method:"DELETE",headers:{Authorization:"Bearer "+token},keepalive:true,signal:AbortSignal.timeout(3500)}).catch(()=>{});
+}
+function gather(pc) {
+  return new Promise((resolve,reject)=>{
+    const timer = setTimeout(()=>reject(Error("ICE timeout")),7000);
+    function check() {
+      if (pc.iceGatheringState==="complete") {
+        clearTimeout(timer);
+        pc.removeEventListener("icegatheringstatechange",check);
+        resolve();
+      }
+    }
+    pc.addEventListener("icegatheringstatechange",check);
+    check();
+  });
+}
+async function publish(id) {
+  await cleanup;
+  if (generation!==id) return;
+  let pc;
+  function retry() {
+    if (generation!==id || (pc && peer!==pc)) return;
+    closePeer();
+    const seconds = Math.min(16,2**Math.min(4,++retries));
+    statusText("Connection interrupted. Retrying in "+seconds+" s…");
+    retryTimer = setTimeout(()=>publish(id),seconds*1000);
+  }
+  try {
+    statusText("Connecting to laptop…");
+    pc = peer = new RTCPeerConnection({iceServers:[]});
+    const sender = pc.addTransceiver(stream.getVideoTracks()[0],{
+      direction:"sendonly",streams:[stream],sendEncodings:[{maxBitrate:2500000}]
+    });
+    const codecs = RTCRtpSender.getCapabilities?.("video")?.codecs;
+    if (codecs && sender.setCodecPreferences) {
+      const h264 = c=>c.mimeType.toLowerCase()==="video/h264";
+      sender.setCodecPreferences([...codecs.filter(h264),...codecs.filter(c=>!h264(c))]);
+    }
+    pc.onconnectionstatechange = ()=>{
+      if (peer!==pc) return;
+      if (pc.connectionState==="connected") {
+        clearTimeout(watchdog);
+        retries = 0;
+        statusText("● Streaming to laptop",true);
+      } else if (pc.connectionState==="failed") retry();
+      else if (pc.connectionState==="disconnected") {
+        statusText("Waiting for connection…");
+        clearTimeout(watchdog);
+        watchdog = setTimeout(retry,3500);
+      }
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    await gather(pc);
+    if (peer!==pc) return;
+    const response = await fetch("/whip",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/sdp"},
+      body:pc.localDescription.sdp,signal:AbortSignal.timeout(10000)});
+    if (peer!==pc) return;
+    if ([401,403].includes(response.status)) {
+      token = null;
+      $("start").disabled = true;
+      stop("Access expired. Pair again with a new code.");
+      return;
+    }
+    if (!response.ok) throw Error();
+    const sdp = await response.text();
+    if (peer!==pc) return;
+    watchdog = setTimeout(retry,12000);
+    await pc.setRemoteDescription({type:"answer",sdp});
+  } catch { retry(); }
+}
+async function start() {
+  const id = ++generation;
+  retries = 0;
+  $("start").hidden = true;
+  $("stop").hidden = false;
+  statusText("Waiting for camera access…");
+  try {
+    const media = await navigator.mediaDevices.getUserMedia({audio:false,video:{
+      facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:15,max:15}
+    }});
+    if (generation!==id) { media.getTracks().forEach(t=>t.stop()); return; }
+    stream = media;
+    video.srcObject = stream;
+    const track = stream.getVideoTracks()[0];
+    track.onended = ()=>{if (generation===id) stop("Camera interrupted. Tap Start to reconnect.");};
+    const settings = track.getSettings();
+    $("quality").textContent = settings.width+" × "+settings.height+" · "+Math.round(settings.frameRate||15)+" fps · Video only";
+    $("swap").hidden = false;
+    void publish(id);
+  } catch {
+    if (generation===id) stop("Camera unavailable. Check permissions and close other camera apps.");
+  }
+}
+$("start").onclick = start;
+$("stop").onclick = ()=>stop();
+$("swap").onclick = ()=>{
+  if (!confirm("Switching cameras changes the view. Recalibrate before using the map. Continue?")) return;
+  facing = facing==="environment" ? "user" : "environment";
+  stop();
+  void start();
+};
+window.addEventListener("pagehide",()=>stop());
+void pair();
+</script>
+</html>

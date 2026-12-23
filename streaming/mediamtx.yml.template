@@ -1,0 +1,40 @@
+# Rendered at runtime by run_mediamtx.py. Do not put credentials here.
+authMethod: internal
+authInternalUsers:
+  - user: gateway
+    pass: "${TRACKX_PUBLISH_PASSWORD}"
+    ips: [127.0.0.1]
+    permissions:
+      - action: publish
+        path: "~^CAM_0[123]$$"
+  - user: reader
+    pass: "${TRACKX_READ_PASSWORD}"
+    ips: [127.0.0.1]
+    permissions:
+      - action: read
+        path: "~^CAM_0[123]$$"
+
+api: false
+ui: false
+metrics: false
+pprof: false
+playback: false
+rtmp: false
+srt: false
+hls: false
+moq: false
+rtsp: true
+rtspAddress: 127.0.0.1:8554
+rtspTransports: [tcp]
+webrtc: true
+webrtcAddress: 127.0.0.1:8889
+webrtcLocalUDPAddress: "${TRACKX_LAN_IP}:8189"
+webrtcIPsFromInterfaces: false
+webrtcAdditionalHosts: ["${TRACKX_LAN_IP}"]
+pathDefaults:
+  record: false
+  overridePublisher: false
+paths:
+  CAM_01: {}
+  CAM_02: {}
+  CAM_03: {}
