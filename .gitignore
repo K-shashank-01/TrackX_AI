@@ -33,3 +33,34 @@ sample-videos/observations_*.json
 /sample-videos/*.avi
 /sample-videos/*.mov
 /sample-videos/*.mkv
+
+# Local credentials, certificates and generated relay configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.csr
+*.srl
+*.crt
+tls/
+mediamtx.yml
+mediamtx.exe
+
+# Runtime diagnostics and operator exports
+*.log
+*.tmp
+/ai_engine/image.jpg
+/config/floor_plan_uploads/
+/config/floor_plan.before*.json
+/sample-videos/three-camera-analysis*.json
+calibration*.json
+floorplan*.svg
+
+# Local detector and re-identification weights
+*.pt
+*.pth
+*.onnx
+*.engine
