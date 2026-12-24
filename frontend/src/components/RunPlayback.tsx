@@ -8,7 +8,7 @@ type View = { source_time_s:number; width: number; height: number; image_base64:
 type Target = { selected_camera?:string; global_track_id: string | null; identity_status: string; reference_count: number; gallery_ready: boolean; cross_camera_auto_confirmation:boolean; memberships: { camera_id: string; local_track_id: number; association_method?:string }[] };
 type Position = {age_s?:number;source_time_s:number;x_m:number; y_m:number; camera_id:string; status:string; break_before:boolean};
 type State = { mode?:"live"|"recorded"; tracker?:string; device?:string; state: string; paused: boolean; error: string | null; time_quality: string; cameras: Record<string, View>; target: Target; position:Position | null; held_estimate?:Position | null; provisional_position?:Position | null; position_reason?:string | null; last_known_position?:Position | null; trajectory:Position[] };
-type Floor = {loaded:boolean; floor_vertices?:number[][]; cameras:Record<string,string>; floor_image_available?:boolean};
+type Floor = {loaded:boolean; floor_vertices?:number[][]; cameras:Record<string,string>; floor_image_available?:boolean; validation_warnings?:Record<string,string>};
 const cameraId = (number:number) => `CAM_${String(number).padStart(2,"0")}`;
 
 export function RunPlayback() {
@@ -29,9 +29,11 @@ export function RunPlayback() {
   const calibrationPath = live ? "/api/live/calibration" : "/api/calibration";
   const [loadedFloor,setFloor] = useState<{path:string;data:Floor}>();
   const floor = loadedFloor?.path===calibrationPath ? loadedFloor.data : null;
-  const [validationCamera, setValidationCamera] = useState("CAM_01");
-  const [validationText, setValidationText] = useState("");
-  const [validationEvidence, setValidationEvidence] = useState("");
+  const [calibration, setCalibration] = useState(false);
+  const [visited, setVisited] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [mapNotice, setMapNotice] = useState("");
+  const [revision, setRevision] = useState(0);
   const [message, setMessage] = useState("Start playback and click a person while the video runs.");
 
   const selecting = useRef(false);
@@ -53,11 +55,11 @@ export function RunPlayback() {
     let polls = 0;
     const poll = async () => {
       await refresh(polls++ % 20 === 0).catch(() => {});
-      if (!stopped) timer = window.setTimeout(poll, document.hidden ? 1000 : 100);
+      if (!stopped) timer = window.setTimeout(poll, document.hidden || calibration ? 1000 : 100);
     };
     void poll();
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [live]);
+  }, [live, calibration]);
   const request = async (path: string, body?: object) => {
     const response = await fetch(`${API}${path}`, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(body || {}) });
     const data = await response.json();
@@ -96,20 +98,23 @@ export function RunPlayback() {
       setMessage(`Added verified reference ${result.reference_count}/10.`);
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not add reference"); }
   };
-  const importFloor = async (file: File) => {
+  const importFloor = async (files: File[]) => {
+    setImporting(true);
+    setMapNotice("");
     try {
-      await request(calibrationPath+"/import", JSON.parse(await file.text()));
-      setMessage("Floor export imported. Cameras remain unavailable for mapping until independently validated.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Invalid calibration file"); }
-  };
-  const validateFloor = async () => {
-    try {
-      const rows=validationText.trim().split("\n").map(line => line.split(",").map(v => Number(v.trim())));
-      if (rows.length<2 || rows.some(row => row.length!==4 || row.some(v => !Number.isFinite(v)))) throw new Error("Enter at least two lines of image_x,image_y,ground_x_m,ground_y_m.");
-      const points=rows.map(([x,y,gx,gy]) => ({image:[x,y],ground_m:[gx,gy]}));
-      const result=await request(calibrationPath+"/validate",{camera_id:validationCamera,points,evidence:validationEvidence});
-      setMessage(`${validationCamera} validation p95: ${result.p95.toFixed(3)} m. Verify measurements before relying on the map.`);
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Validation failed"); }
+      const json = files.filter(file => /[.]json$/i.test(file.name));
+      const svg = files.filter(file => /[.]svg$/i.test(file.name));
+      if (json.length !== 1 || svg.length > 1 || files.length !== json.length + svg.length)
+        throw new Error("Select one calibration JSON and optionally its matching SVG together.");
+      const data = JSON.parse(await json[0].text());
+      if (!Array.isArray(data?.cameras)) throw new Error("Choose a camera calibration export.");
+      if (svg.length) data.floor_svg = await svg[0].text();
+      await request(calibrationPath+"/import", data);
+      setRevision(Date.now());
+      setMapNotice("Imported " + files.map(file => file.name).join(" + "));
+    } catch (error) {
+      setMapNotice(error instanceof Error ? error.message : "Invalid calibration file");
+    } finally { setImporting(false); }
   };
   const vertices = floor?.floor_vertices || [];
   const xs = vertices.map(p => p[0]), ys = vertices.map(p => p[1]);
@@ -149,19 +154,31 @@ export function RunPlayback() {
     state?.position_reason?.includes("Checking") ? "Checking the new location before moving the dot." :
     last ? "Searching all cameras. The faded dot shows the last reliable location." :
     estimate ? "Their feet are hard to see, so this location is approximate." : searching;
-  return <section className="workspace" aria-label={live ? "Live camera workspace" : "Recorded camera workspace"}>
-    <div className="source-switch" role="group" aria-label="Camera source">
-      {["Recorded playback","Live cameras"].map((label,index)=><button key={label}
-        aria-pressed={live===Boolean(index)} disabled={active} className="button button-quiet"
-        onClick={()=>{setShowLive(Boolean(index)); setMessage(index ? "Pair a phone and start live tracking." : "Start playback and click a person while the video runs."); setValidationCamera("CAM_01");}}>{label}</button>)}
-      {active && <span>Stop tracking to switch sources.</span>}
-    </div>
+  return <>
+    <nav className="mode-nav" aria-label="Workspace">
+      {["Recorded","Live"].map((label,index) => <button key={label}
+        aria-pressed={!calibration && live===Boolean(index)}
+        disabled={importing || (active && live!==Boolean(index))}
+        onClick={() => {
+          setCalibration(false);
+          if (live !== Boolean(index)) {
+            setMapNotice("");
+            setMessage(index ? "Pair a phone and start live tracking." : "Start playback and select a person.");
+          }
+          setShowLive(Boolean(index));
+        }}>{label}</button>)}
+      <button aria-pressed={calibration} onClick={() => {setVisited(true); setCalibration(true);}}>Calibration</button>
+      {active && <span>{live ? "Live" : "Recorded"} session. Stop to switch sources</span>}
+    </nav>
+    {visited && <iframe className="calibration-frame" title="Camera calibration and floor plan" src="/calibration.html"
+      aria-hidden={!calibration} onLoad={e=>e.currentTarget.contentWindow?.dispatchEvent(new Event("resize"))}/>}
+    <section hidden={calibration} className="workspace" aria-label={live ? "Live camera workspace" : "Recorded camera workspace"}>
     {live && <LiveControls active={active} start={async()=>{
       try { await request("/api/live/start",{}); setMessage("Keep the phone page open. Stop streaming on the phone when finished."); }
       catch(e) { setMessage(e instanceof Error ? e.message : "Unable to start live tracking."); }
     }}/>}
     <div className="workspace-heading">
-      <div><h2>Follow a person</h2><p>{live ? "Select a person in a live feed. Use a fresh calibration for mounted phones." : "Click anyone in a recording to follow them across cameras."}</p></div>
+      <div><h2>{live ? "Live cameras" : "Recorded playback"}</h2><p>{live ? "Select a person in a live feed. Use a fresh calibration for mounted phones." : "Click anyone in a recording to follow them across cameras."}</p></div>
       <div className="playback-controls">
         {!live && !active && <button className="button button-primary" onClick={start}><span aria-hidden="true">&#9654;</span> Start playback</button>}
         {!live && active && <button className="button button-primary" disabled={state?.state!=="running"} onClick={() => request("/api/playback/pause",{paused:!state?.paused}).catch(error => setMessage(error.message))}>{state?.paused ? "Resume" : "Pause"}</button>}
@@ -170,9 +187,9 @@ export function RunPlayback() {
     </div>
 
     <div className="workspace-status">
-      <div className="status-item"><span className={`status-indicator ${running ? "is-active" : ""}`} /><span>{state?.paused ? "Paused" : state?.state || "Offline"}</span></div>
+      <div className="status-item"><span className={`status-indicator ${running ? "is-active" : ""}`} /><span>{state?.paused ? "Paused" : state?.state || "Waiting"}</span></div>
       {active && <span className="status-item">{trackerName(activeTracker)}</span>}
-      <div className="status-divider" /><strong>{!selectedId ? "Choose a person" : location ? mapStatus : possible.length ? "Possible match in " + possible.map(([id])=>cameraName(id)).join(", ") : "Searching all cameras"}</strong>
+      <div className="status-divider" /><strong>{!selectedId ? (active ? "Choose a person" : "Ready for tracking") : location ? mapStatus : possible.length ? "Possible match in " + possible.map(([id])=>cameraName(id)).join(", ") : "Searching all cameras"}</strong>
       {selectedId && <button className="text-button clear-target" onClick={() => void clearTarget()}>Choose someone else</button>}
     </div>
 
@@ -202,10 +219,28 @@ export function RunPlayback() {
       </div>
 
       <aside className="map-card">
-        <div className="panel-title map-title"><div><h3>Floor map</h3><p>Selected person location</p></div><label className="map-import">Import map<input type="file" accept=".json,application/json" onChange={e => e.target.files?.[0] && void importFloor(e.target.files[0])} /></label></div>
+        <div className="panel-title map-title"><div><h3>Floor map</h3><p>Selected person location</p></div><label className="map-import">
+          {importing ? "Importing..." : "Import map"}
+          <input type="file" multiple disabled={importing || (live && !active)}
+            accept=".json,.svg,application/json,image/svg+xml" onChange={e => {
+              const chosen = Array.from(e.target.files || []);
+              e.target.value = "";
+              if (chosen.length) void importFloor(chosen);
+            }} />
+        </label></div>
+        <p className="map-guide">{live && !active ? "Start live tracking to import a map for this session." : "Select the calibration JSON and optional matching SVG together."}</p>
+        <div className="map-result" role="status">{mapNotice}</div>
+        <details className="map-check">
+          <summary>{verified} / {files.length} cameras validated</summary>
+          {files.map((_,i) => {
+            const key = cameraId(i+1);
+            return <p key={key}>Camera {i+1} · {floor?.validation_warnings?.[key] || floor?.cameras[key] || "No calibration"}</p>;
+          })}
+          {verified < files.length && <p>Use independent points in Calibration and import the updated export.</p>}
+        </details>
         <div className="map-stage">
           {floor?.loaded && vertices.length >= 3 && spanX>0 && spanY>0 ? <svg viewBox="0 0 400 260" aria-label="Floor plan with selected target">
-            {floor.floor_image_available ? <image href={API+calibrationPath+"/floor-image"} x={(400-spanX*scale)/2} y={(260-spanY*scale)/2} width={spanX*scale} height={spanY*scale} preserveAspectRatio="none" /> : <polygon points={vertices.map(p => mapPoint(p[0],p[1])).join(" ")} fill="#253c4a" stroke="#6c929e" strokeWidth="2" />}
+            {floor.floor_image_available ? <image href={API+calibrationPath+"/floor-image?v="+revision} x={(400-spanX*scale)/2} y={(260-spanY*scale)/2} width={spanX*scale} height={spanY*scale} preserveAspectRatio="none" /> : <polygon points={vertices.map(p => mapPoint(p[0],p[1])).join(" ")} fill="#3a4831" stroke="#b8c09d" strokeWidth="2" />}
             {marker && selectedId && <circle
               key={selectedId + marker.camera_id + (location ? "live" : estimate ? "estimate" : "last")}
               className="person-marker" r="6" fill="#3984ff" stroke="white" strokeWidth="1.6"
@@ -215,12 +250,12 @@ export function RunPlayback() {
           </svg> : <div className="map-empty">Import a floor map to get started</div>}
         </div>
         <div className="map-meta" aria-live="polite">{mapStatus}</div>
-        <div className="map-hint"><p>{live && !selectedId ? "Import and validate a map for the current phone positions." : hint}</p></div>
+        <div className="map-hint"><p>{live && !selectedId ? "Use Calibration to validate the current phone positions before importing." : hint}</p></div>
       </aside>
     </div>
     <div className="workspace-footer"><span className={`footer-dot ${state?.error ? "is-error" : ""}`} /><span role="status">{state?.error ? `Error: ${state.error}` : message}</span><span className="footer-time" title={state?.time_quality || "Timing unknown"}>{!state?.time_quality ? "Timing unknown" : state.time_quality.includes("unverified") || state.time_quality.includes("not independently verified") ? "Timing unverified" : "Timing supplied"}</span></div>
 
-    <details className="settings-panel"><summary><span>{live ? "Live calibration settings" : "Playback & calibration settings"}</span><span className="settings-chevron" aria-hidden="true">&#8964;</span></summary>
+    <details className="settings-panel"><summary><span>{live ? "Live tracking details" : "Playback settings"}</span><span className="settings-chevron" aria-hidden="true">&#8964;</span></summary>
       <div className="settings-content">
         <details className="validation-details"><summary>Matching and map details</summary>
         <p>{state?.target.reference_count || 0} verified views. Automatic handoff needs five, checked camera timing and consistent locations.</p>
@@ -233,8 +268,7 @@ export function RunPlayback() {
         <p role="status">{active ? "In use: " + trackerName(activeTracker) + ". Stop playback to change tracker or device. Resume keeps the same tracker." : "Next playback: " + trackerName(tracker) + ". Choose a tracker before starting."}</p>
         <div className="settings-section settings-inline"><label>Tracker<select disabled={active} value={activeTracker} onChange={e => setTracker(e.target.value)}><option value="botsort">BoT-SORT</option><option value="deepocsort">Deep OC-SORT</option><option value="bytetrack">ByteTrack</option></select></label><label>Device<select disabled={active} value={active && state?.device ? state.device : device} onChange={e => setDevice(e.target.value)}><option value="cpu">CPU</option><option value="cuda:0">NVIDIA GPU</option></select></label><label>Frame sampling (whole video)<select value={frameStride} onChange={e => setFrameStride(Number(e.target.value))}><option value={1}>Every frame</option><option value={5}>Preview: 1 in 5 frames</option><option value={10}>Faster: 1 in 10 frames</option></select></label><label>Start at (seconds)<input type="number" min="0" step="0.5" value={startTime} onChange={e => setStartTime(Number(e.target.value))} /></label><label className="file-control">Measured timing JSON<input type="file" accept=".json,application/json" onChange={e => { const file=e.target.files?.[0]; if (file) void file.text().then(text => { setTiming(JSON.parse(text)); setMessage("Timing loaded; alignment is still subject to verification."); }).catch(() => setMessage("Could not read timing JSON.")); }} /></label></div>
         </>}
-        <details className="validation-details"><summary>Validate camera calibration</summary><p>Enter at least two independently measured points: image x, image y, ground x (m), ground y (m).</p><div className="validation-grid"><label>Camera<select value={validationCamera} onChange={e => setValidationCamera(e.target.value)}>{files.map((_,index) => <option key={index} value={cameraId(index+1)}>{cameraId(index+1)}</option>)}</select></label><label>Measurement evidence<input value={validationEvidence} onChange={e => setValidationEvidence(e.target.value)} placeholder="How points were measured" /></label><label className="validation-points">Measured points<textarea value={validationText} onChange={e => setValidationText(e.target.value)} rows={3} placeholder="image x, image y, ground x, ground y" /></label></div><button className="button button-secondary" onClick={() => void validateFloor()}>Validate points</button></details>
       </div>
     </details>
-  </section>;
+  </section></>;
 }

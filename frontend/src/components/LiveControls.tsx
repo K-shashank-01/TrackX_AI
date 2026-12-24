@@ -34,7 +34,20 @@ export function LiveControls({active,start}:{active:boolean; start:()=>Promise<v
   const [busy,setBusy] = useState(false);
   const [now,setNow] = useState(Date.now);
   useEffect(() => {
-    fetch(api+"/config").then(r=>r.json()).then(c=>setEnabled(Boolean(c.enabled))).catch(()=>setEnabled(false));
+    let done = false, timer: number;
+    async function checkGateway() {
+      let ready = false;
+      try {
+        const response = await fetch(api+"/config", {signal:AbortSignal.timeout(3500)});
+        ready = response.ok && Boolean((await response.json()).enabled);
+      } catch { /* The gateway may still be starting. */ }
+      if (!done) {
+        setEnabled(ready);
+        timer = window.setTimeout(checkGateway, ready ? 10000 : 2500);
+      }
+    }
+    void checkGateway();
+    return () => { done = true; clearTimeout(timer); };
   },[]);
   useEffect(() => {
     if (!invite) return;
@@ -64,7 +77,7 @@ export function LiveControls({active,start}:{active:boolean; start:()=>Promise<v
       setBusy(true);
       try { await start(); } finally { setBusy(false); }
     }}>Start live tracking</button>}
-    {enabled===false ? <span>Phone pairing is off. Configure the HTTPS gateway and restart TrackX.</span> :
+    {enabled===false ? <span>Waiting for the camera gateway. Check live startup if this persists.</span> :
       enabled===undefined ? <span>Checking gateway…</span> :
       <form onSubmit={e=>{e.preventDefault(); void manage("pair");}}>
         <select aria-label="Camera slot" value={camera} disabled={busy} onChange={e=>{

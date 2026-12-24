@@ -1,14 +1,12 @@
 import { useEffect, useState } from "react";
 import "./style.css";
-import { FloorPlanTracking } from "./components/FloorPlanTracking";
+import "./field.css";
 import { RunPlayback } from "./components/RunPlayback";
 
-interface Camera { camera_id: string; name: string; location: string; status: string }
 interface TrackingEvent { event_type: string; camera_id?: string; global_track_id?: string; status?: string }
 const API_URL = "http://127.0.0.1:8000";
 
 function App() {
-  const [cameras, setCameras] = useState<Camera[]>([]);
   const [events, setEvents] = useState<TrackingEvent[]>([]);
   const [connected, setConnected] = useState(false);
 
@@ -16,10 +14,10 @@ function App() {
     let mounted = true;
     async function loadDashboard() {
       try {
-        const [cameraResponse,eventResponse] = await Promise.all([fetch(`${API_URL}/api/cameras`),fetch(`${API_URL}/api/events`)]);
-        if (!cameraResponse.ok || !eventResponse.ok) throw new Error("Backend unavailable");
-        const [cameraData,eventData] = await Promise.all([cameraResponse.json(),eventResponse.json()]);
-        if (mounted) { setCameras(cameraData.cameras); setEvents(eventData.events); setConnected(true); }
+        const response = await fetch(API_URL + "/api/events", {signal:AbortSignal.timeout(4000)});
+        if (!response.ok) throw new Error("Backend unavailable");
+        const data = await response.json();
+        if (mounted) { setEvents(data.events); setConnected(true); }
       } catch { if (mounted) setConnected(false); }
     }
     void loadDashboard();
@@ -32,7 +30,7 @@ function App() {
     <main className="dashboard">
 
       <RunPlayback />
-      <div className="secondary-sections"><details className="secondary-panel"><summary>Advanced floor settings <span>+</span></summary><FloorPlanTracking cameras={cameras} recordedPlayback /></details>
+      <div className="secondary-sections">
         <details className="secondary-panel"><summary>Recent events <span>{events.length}</span></summary><div className="event-list">{events.length ? events.slice().reverse().slice(0,20).map((event,index) => <div className="event-row" key={index}><span className="event-dot"/><strong>{event.event_type.replace(/_/g," ")}</strong><span>{event.global_track_id || event.camera_id || "Tracking event"}{event.status ? ` · ${event.status}` : ""}</span></div>) : <p>No tracking events yet.</p>}</div></details></div>
     </main>
     <footer className="app-footer"><span>TRACKX AI</span><span>Multi-camera tracking workspace</span></footer>

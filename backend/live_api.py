@@ -1,7 +1,6 @@
 """Loopback controls for the shared engine. No client-supplied stream URLs."""
 import cv2
 from fastapi import APIRouter, Depends, HTTPException, Response
-from fastapi.responses import FileResponse
 
 from backend import live_gateway as gateway
 from backend.identity.calibration_api import ValidationRequest
@@ -94,7 +93,4 @@ def validate(data: ValidationRequest):
 @router.get("/calibration/floor-image")
 def floor_image():
     with playback.lock:
-        path = registry().floor_image_path
-        if not path or not path.is_file():
-            raise HTTPException(404, "Floor plan unavailable")
-        return FileResponse(path, media_type="image/svg+xml")
+        return registry().floor_response()

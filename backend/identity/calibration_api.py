@@ -1,51 +1,78 @@
 """Import website exports and record independent, operator-supplied validation."""
 from dataclasses import replace
+from copy import copy
 import json
 from pathlib import Path
 from threading import RLock
 import cv2
 import numpy as np
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from pydantic import BaseModel
-from .calibration_export import import_export, normalize_camera_id
+from .calibration_export import import_export, normalize_camera_id, render_floor
 
 router=APIRouter(prefix='/api/calibration',tags=['calibration'])
 
 
 class CalibrationRegistry:
     def __init__(self):
-        self.lock=RLock(); self.floor=None; self.error_m={}; self.training={}; self.validation_warnings={}; self.floor_image_available=False; self.floor_image_path=None
+        self.lock = RLock()
+        self.floor = None
+        self.error_m = {}
+        self.training = {}
+        self.validation_warnings = {}
+        self.image = None
 
-    def load(self,data):
-        parsed=import_export(data)
+    def read_view(self):
+        """Pin one import for an inference step, even if another replaces it."""
         with self.lock:
-            self.floor=parsed; self.error_m={}; self.validation_warnings={}
-            sample_root=Path(__file__).resolve().parents[2]/'sample-videos'
-            self.floor_image_path=None
+            return copy(self)
+
+    def load(self, data):
+        # A malformed replacement must leave the previous map and its gates intact.
+        candidate = CalibrationRegistry()
+        try:
+            candidate._prepare(data)
+        except (OverflowError, IndexError, cv2.error) as exc:
+            raise ValueError('Invalid calibration values') from exc
+        with self.lock:
+            self.floor = candidate.floor
+            self.image = candidate.image
+            self.training = candidate.training
+            self.error_m = candidate.error_m
+            self.validation_warnings = candidate.validation_warnings
+            return self.snapshot()
+
+    def _prepare(self, data):
+        self.floor = import_export(data)
+        self.image = render_floor(data, self.floor)
+        for camera in data['cameras']:
+            name = normalize_camera_id(camera['id'])
+            self.training[name] = camera.get('image_points', [])
+            image = camera.get('validation_image_points') or []
+            ground = camera.get('validation_floor_points') or []
+            if not image and not ground:
+                continue
+            if not isinstance(image, list) or not isinstance(ground, list):
+                raise ValueError('Expected validation point arrays')
+            if len(image) != len(ground):
+                self.validation_warnings[name] = 'validation point counts differ'
+                continue
             try:
-                exports=list(sample_root.glob('calibration*.json')); images=list(sample_root.glob('*.svg'))
-                if len(exports)!=1 or len(images)!=1: raise ValueError('floor image is ambiguous')
-                original=json.loads(exports[0].read_text(encoding='utf-8'))
-                a=np.asarray(original['floor_vertices'],dtype=float); b=np.asarray(data['floor_vertices'],dtype=float)
-                self.floor_image_available=a.shape==b.shape and bool(np.allclose(a,b))
-                if self.floor_image_available: self.floor_image_path=images[0]
-            except (OSError,ValueError,TypeError,KeyError):
-                self.floor_image_available=False
-            self.training={normalize_camera_id(c['id']):c.get('image_points',[]) for c in data['cameras']}
-            for camera in data['cameras']:
-                name=normalize_camera_id(camera['id'])
-                image=camera.get('validation_image_points') or []
-                ground=camera.get('validation_floor_points') or []
-                if not image and not ground: continue
-                if len(image)!=len(ground):
-                    self.validation_warnings[name]='validation point counts differ'; continue
-                try:
-                    self.validate(name,[{'image':a,'ground_m':b} for a,b in zip(image,ground)],
-                                  'Operator-provided validation points in calibration export')
-                except (ValueError,KeyError,TypeError) as error:
-                    self.validation_warnings[name]=str(error)
-        return self.snapshot()
+                self.validate(name, [{'image':a, 'ground_m':b} for a,b in zip(image,ground)],
+                              'Operator-provided validation points in calibration export')
+            except (ValueError, KeyError, TypeError) as error:
+                self.validation_warnings[name] = str(error)
+
+    def floor_response(self):
+        with self.lock:
+            if self.image is None:
+                raise HTTPException(404, 'Floor plan unavailable')
+            return Response(self.image, media_type='image/svg+xml', headers={
+                'Cache-Control':'no-store',
+                'Content-Security-Policy':"default-src 'none'; sandbox",
+                'X-Content-Type-Options':'nosniff',
+            })
 
     def validate(self,camera_id,points,evidence,max_error_m=.5):
         if not evidence or len(points)<2 or max_error_m<=0:
@@ -85,7 +112,7 @@ class CalibrationRegistry:
             return {'loaded':True,'floor_vertices':self.floor.floor_vertices,
                     'pixels_per_meter':self.floor.pixels_per_meter,'pixel_origin_m':self.floor.pixel_origin_m,
                     'cameras':dict(self.floor.statuses),'validation':dict(self.error_m),
-                    'validation_warnings':dict(self.validation_warnings),'floor_image_available':self.floor_image_available}
+                    'validation_warnings':dict(self.validation_warnings),'floor_image_available':self.image is not None}
 
     def project(self,camera_id,bbox,size,feet_visible):
         with self.lock:
@@ -138,6 +165,4 @@ def calibration_status():
 
 @router.get('/floor-image')
 def floor_image():
-    path=registry.floor_image_path
-    if path is None or not path.is_file(): raise HTTPException(404,'Floor plan SVG not found')
-    return FileResponse(path,media_type='image/svg+xml')
+    return registry.floor_response()

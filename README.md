@@ -1,6 +1,16 @@
 # TrackX AI
 
-**Live camera pilot** — Follow the [private network setup and verification guide](streaming/README.md) to pair up to three phones. Live publishing is disabled by default. The existing launcher still starts recorded playback without MediaMTX. The local tag `v0.2-recorded-tracking` preserves the recorded code at `36bed36`. Keep separate backups of untracked media and model weights.
+**Daily use on the configured laptop** — Double-click [Start-TrackX.cmd](Start-TrackX.cmd). It opens one dashboard with **Recorded**, **Live** and **Calibration**. If the [phone setup](streaming/README.md) is available the launcher starts the private gateway and MediaMTX. Pairing and tracking require operator action. Without that setup you can still use recordings and calibration. To skip phone services explicitly, run `Start-TrackX.cmd --recorded` in a fresh session. The older live shortcut calls the same launcher.
+
+## Import your own floor plan
+
+1. Open **Calibration**. Draw the outline and rooms in metres and choose **Apply drawing to calibration**. An uploaded reference image is a tracing aid. The export contains the vector drawing.
+2. Select the matching camera number. Upload a frame, or start a recording or a live session and click **Use dashboard frame**. Pause recorded playback to choose a precise frame. Switching to Calibration keeps tracking active.
+3. Match at least four non-collinear image landmarks to their floor positions. Calculate the matrix. In **Validation pairs**, use at least two different, independently measured points inside the coverage area. Repeat for each mounted camera.
+4. Download **Export all calibration JSON**. This file includes the floor outline, rooms, camera matrices and validation pairs. **Export floor SVG** is optional. Keep a copy before refreshing or closing the browser.
+5. In **Recorded** or an active **Live** session, choose **Import map**. Select the JSON alone or select the JSON and its matching SVG together. Expand the validation count to check each camera. An unvalidated camera cannot place people on the map.
+
+Recorded imports stay in backend memory until replaced or the backend restarts. Live imports last for the current tracking session. Revalidate after reconnection and recalibrate after moving a camera. Use separate exports when the recordings and phones have different viewpoints. Stop tracking to switch between Recorded and Live.
 
 TrackX AI is a recorded multi-camera tracking prototype. It detects people with YOLO, tracks them within each camera, and lets an operator select a person and show an estimated position on a calibrated floor map. The dashboard supports one to five recordings; the current sample calibration covers four cameras.
 
@@ -43,7 +53,7 @@ cd frontend
 npm run dev
 ```
 
-Open the Vite URL, normally <http://127.0.0.1:5173>. Recordings are **not included** in the repository. Place consented recordings in `sample-videos/`, named `camera_1.mp4` through `camera_4.mp4`, or change the names under **Playback & calibration settings**. Camera 1 maps to `camera_1.mp4`, independently of any camera name burned into the video.
+Open the Vite URL, normally <http://127.0.0.1:5173>. Recordings are **not included** in the repository. Place consented recordings in `sample-videos/`, named `camera_1.mp4` through `camera_4.mp4`, or change the names under **Playback settings**. Camera 1 maps to `camera_1.mp4`, independently of any camera name burned into the video.
 
 Start playback, pause at a clear person and click their box. To share the selected ID with another camera, visually verify the person and click that box; the match is marked as operator-confirmed. Clear the target to select someone else. The floor marker is estimated from the bottom of a detected box and may be absent where visibility or calibration is insufficient. The default preview samples one frame in five; full-frame processing is available in settings.
 

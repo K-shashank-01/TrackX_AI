@@ -1,6 +1,6 @@
 # TrackX Camera on a private Wi-Fi network
 
-Live publishing is off by default. The recorded launcher works without the gateway. Keep the laptop on a trusted private network. Use a single backend process and one MediaMTX process per laptop.
+The unified launcher enables the gateway when configured. Publishing requires pairing and camera permission. The recorded launcher works without the gateway. Keep the laptop on a trusted private network. Use a single backend process and one MediaMTX process per laptop.
 
 ## Prepare once
 
@@ -12,24 +12,18 @@ Live publishing is off by default. The recorded launcher works without the gatew
 
 ## Start
 
-Close previous TrackX servers before starting so old processes cannot reuse stale settings. From the repository root in PowerShell, adjust the address and paths. Generate fresh independent secrets for each run. Keep them in this process environment only.
+Double-click **Start-TrackX.cmd** from the project folder. The launcher uses the configured Python environment under `%LOCALAPPDATA%\TrackX-AI\venv311` and the installed frontend dependencies. It checks the certificate, address, required files and ports. If live setup is unavailable, Recorded and Calibration remain usable. Read the console for the reason. Stop previously started services before retrying with changed settings.
+
+On this laptop, the default configuration looks for `mediamtx.exe`, `tls/server.pem` and `tls/server-key.pem` under the Windows Desktop folder's `TrackX-Live` directory, with IP `172.20.10.4`. Keep keys outside synced directories. To use a different private folder and network address, set these variables before launching in PowerShell. Adjust the example values to match your installation and certificate.
 
 ```powershell
-$python = "$env:LOCALAPPDATA\TrackX-AI\venv311\Scripts\python.exe"
+$env:TRACKX_LIVE_DIR = "$env:LOCALAPPDATA\TrackX-AI\live"
 $env:TRACKX_LAN_IP = "192.168.1.20"
-$env:TRACKX_CERT = "$env:LOCALAPPDATA\TrackX-AI\tls\server.pem"
-$env:TRACKX_KEY = "$env:LOCALAPPDATA\TrackX-AI\tls\server-key.pem"
-$env:TRACKX_PUBLISH_PASSWORD = & $python -c "import secrets; print(secrets.token_hex(32))"
-$env:TRACKX_READ_PASSWORD = & $python -c "import secrets; print(secrets.token_hex(32))"
-$env:BOXMOT_REID_ORT_BUCKETS = "1,2,4"
-$media = "$env:LOCALAPPDATA\TrackX-AI\mediamtx.exe"
-$wrapper = Start-Process -FilePath $python -ArgumentList @("streaming/run_mediamtx.py", ('"' + $media + '"')) -PassThru
-& $python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+.\Start-TrackX.cmd --check
+.\Start-TrackX.cmd
 ```
 
-Keep the MediaMTX console visible for startup errors and graceful Ctrl+C shutdown. Verify that RTSP and WHIP signaling bind to loopback and ICE binds only to the private IP. The wrapper writes a credential-bearing config into a private temporary directory and removes it on normal exit. Check for leftover `trackx-*` directories in the user's temporary folder after a crash. Never share the generated file or raw RTSP URLs.
-
-From a second shell without those secrets, run `Start-TrackX.cmd` after the backend is ready. The launcher reuses the existing backend. Open [the dashboard](http://127.0.0.1:5173) and switch to live cameras.
+Use `TRACKX_CERT` and `TRACKX_KEY` to override individual TLS paths. The launcher creates temporary relay credentials and opens [the dashboard](http://127.0.0.1:5173). Keep its console open. To run without starting the gateway, use `.\Start-TrackX.cmd --recorded`. Existing TrackX servers are reused, so stop an earlier live session first if you need a recorded-only setup.
 
 ## Operate and verify
 
@@ -37,14 +31,14 @@ From a second shell without those secrets, run `Start-TrackX.cmd` after the back
 - Scan on the phone, verify HTTPS trust, grant camera access and start streaming. Keep the page foregrounded. Check the correct slot and a moving image before adding two more phones. Verify other LAN devices cannot reach dashboard or relay control ports.
 - The HTTPS gateway sends the completed [WHIP offer](https://www.rfc-editor.org/rfc/rfc9725.html) to local MediaMTX, using a fixed path selected by the token. WebRTC media travels directly to MediaMTX. The AI receives RTSP over loopback TCP with [read-only permissions](https://mediamtx.org/docs/features/authentication). Recording is disabled.
 - Each camera token lasts eight hours in page memory. Reloading requires a new QR. Interrupt Wi-Fi briefly to test reconnection. Revoke a camera and confirm the stream stops while other cameras continue. Stopping AI processing alone leaves publishers running.
-- Revoke all slots and stop phone capture before quitting. Stop the backend and MediaMTX with Ctrl+C in their consoles, then close the shells. If teardown fails or the backend crashes, **stop MediaMTX** to terminate any surviving media sessions. Restart both with new credentials.
+- Revoke all slots and stop phone capture before quitting. Press Ctrl+C in the launcher console to stop the services it started. Close separately started servers in their own consoles. If teardown fails or the backend crashes, **stop MediaMTX** to terminate any surviving media sessions. Restart both with new credentials.
 - If pairing succeeds but no video arrives, check the gateway logs, matching MediaMTX version, UDP reachability, phone codec support, and Wi-Fi isolation. This LAN setup uses no public STUN or TURN service. It requires a direct network path.
 
 ## Tracking and calibration
 
 Select **Live cameras**, pair a phone, then choose **Start live tracking**. The first load of CUDA and the three OSNet sessions may take tens of seconds. Choose a person on a clear frame. The existing manual reference and match controls remain available. Stop the active tracking session before changing modes.
 
-Mount each phone in a fixed orientation. Save a **Calibration frame** from each feed and use the project's calibration website to create a fresh export. Import it in **Live calibration settings** and validate with at least two independently measured floor points per camera. Measure error across the usable floor area, including doorways and overlaps. Revalidate after reconnects. Repeat calibration after any movement, rotation, zoom or lens change. The software cannot reliably detect physical movement. Live calibration is session-only. Never import a recorded camera's geometry for a newly mounted phone.
+Mount each phone in a fixed orientation. Open **Calibration**, choose a camera and select **Use dashboard frame**. Follow the [floor plan workflow](../README.md#import-your-own-floor-plan). Return to **Live** and choose **Import map** while tracking is active. Revalidate after reconnects. Repeat calibration after movement, rotation, zoom or lens changes. The software cannot reliably detect physical movement. Live calibration is session-only.
 
 ## Processing design
 
@@ -56,9 +50,11 @@ Mount each phone in a fixed orientation. Save a **Calibration frame** from each 
 
 ## Repeatable checks
 
-Run from the repository root using the Python environment above. Stop other relay instances before the loopback test. It requires FFmpeg with the WHIP muxer. It starts three synthetic H.264 publishers and temporary local services, uses an in-process HTTPS test client, and checks concurrent decoding and revocation.
+Run from the repository root using the configured Python environment. Stop other relay instances before the loopback test. It requires FFmpeg with the WHIP muxer. It starts three synthetic H.264 publishers and temporary local services, uses an in-process HTTPS test client, and checks concurrent decoding and revocation.
 
 ```powershell
+$python = "$env:LOCALAPPDATA\TrackX-AI\venv311\Scripts\python.exe"
+$media = Join-Path ([Environment]::GetFolderPath("Desktop")) "TrackX-Live\mediamtx.exe"
 & $python -m unittest discover -s backend -t .
 & $python -m unittest discover -s ai_engine/tests
 & $python -m tools.check_live_relay $media

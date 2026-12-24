@@ -99,12 +99,17 @@ class PlaybackController:
         self.max_skew_s=None
         self.camera_ids=()
         self.live_calibration=None
+        self.position_floor=None
 
     def _calibration(self):
         if self.live_calibration is not None:
             return self.live_calibration
         from backend.identity.calibration_api import registry
         return registry
+
+    def _map_view(self):
+        registry = self._calibration()
+        return registry.read_view() if hasattr(registry, 'read_view') else registry
 
     def start_live(self, camera_ids, source, device='cuda:0'):
         """Take ownership of the source once the run starts."""
@@ -196,7 +201,8 @@ class PlaybackController:
         iters={}
         try:
             live=source is not None
-            registry=self._calibration()
+            registry=self._map_view()
+            association_floor=getattr(registry,'floor',None)
             from ai_engine.appearance_extractor import AppearanceExtractor,crop_from_bbox
             from ai_engine.embedding_quality import evaluate_embedding_quality
             import torch
@@ -300,7 +306,10 @@ class PlaybackController:
                 with self.target.lock:
                     membership=self.target.members.get(camera)
                     last=self.target.last_by_camera.get(camera)
-                if association_target!=self.target.global_id:
+                registry=self._map_view()
+                current_floor=getattr(registry,'floor',None)
+                if association_target!=self.target.global_id or current_floor is not association_floor:
+                    association_floor=current_floor
                     self.associator.reset()
                     last_ground.clear()
                     association_target=self.target.global_id
@@ -517,7 +526,7 @@ class PlaybackController:
 
     def snapshot(self):
         with self.lock:
-            registry=self._calibration()
+            registry=self._map_view()
             from backend.identity.fusion import Position,fuse_positions
             target=self.target.snapshot()
             selected=self.target.selected_evidence
@@ -525,7 +534,9 @@ class PlaybackController:
             status=registry.snapshot()
             calibrated=sum(status.get('cameras',{}).get(camera)=='validated by supplied points' for camera in self.camera_ids)
             target={**target,'cross_camera_auto_confirmation':bool(target['gallery_ready'] and self.time_verified and calibrated>=2)}
-            if target['global_track_id']!=self.position_target:
+            current_floor=getattr(registry,'floor',None)
+            if target['global_track_id']!=self.position_target or current_floor is not self.position_floor:
+                self.position_floor=current_floor
                 self.motion=MotionGate()
                 self.preview_filter=PositionFilter()
                 self.preview_point=None

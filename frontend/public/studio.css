@@ -1,0 +1,34 @@
+:root {
+  --bg: #101710;
+  --panel: #1a231c;
+  --line: #3b4838;
+  --muted: #b1baa6;
+  --accent: #e6bd76;
+  --sage: #c2d79c;
+}
+body { background: var(--bg); color: #f0ecd9; }
+header, .footer { display: none; }
+main { padding: 18px 0 36px; max-width: none; }
+.hero { margin: 0 0 16px; }
+.hero h1 { font-size: 26px; letter-spacing: -.7px; }
+.hero p { margin: 6px 0 14px; }
+section { background: var(--panel); border-radius: 14px; box-shadow: none; }
+button, input, select, textarea, .steps span, input::file-selector-button {
+  background: #222e24; color: #f0ecd9; border-color: var(--line);
+}
+button:hover { background: #364630; }
+#applyVisual, #solve, #build, #export { background: var(--sage); border-color: var(--sage); color: var(--bg); }
+#export, #svgout { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+#applyVisual:hover, #build:hover, #solve:hover, #export:hover, #svgout:hover { background: #f0ecd9; }
+#editor, .grid > div, .grid h2, pre, #dimensions, #status {
+  background-color: var(--bg); border-color: var(--line); color: var(--sage);
+}
+canvas { background-color: #111913; background-image: radial-gradient(#38473a .8px, transparent .8px); }
+#capture { color: var(--sage); }
+#capture-note { display: block; margin: 6px; color: var(--accent); }
+label, input, select { max-width: 100%; }
+@media(max-width: 680px) {
+  .editorbar { gap: 3px; }
+  button, input, select { margin: 3px; padding: 8px; }
+  .grid > div { min-width: 0; }
+}
