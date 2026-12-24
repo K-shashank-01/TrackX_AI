@@ -27,7 +27,7 @@ class PlaybackHTTPTests(unittest.TestCase):
             with patch('backend.playback_api.VIDEO_DIR',Path(directory)), \
                  patch.object(playback,'tracker_factory',lambda *args:FakeTracker()), \
                  patch.object(playback,'extractor_factory',FakeExtractor):
-                response=client.post('/api/playback/start',json={'files':[p.name for p in paths]})
+                response=client.post('/api/playback/start',json={'files':[p.name for p in paths], 'device':'cpu'})
                 self.assertEqual(response.status_code,200,response.text)
                 playback.thread.join(20)
                 state=client.get('/api/playback').json()

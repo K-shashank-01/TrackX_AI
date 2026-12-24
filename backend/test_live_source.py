@@ -1,3 +1,4 @@
+from functools import partial
 import threading
 import unittest
 from unittest.mock import patch
@@ -64,6 +65,7 @@ class CaptureTests(unittest.TestCase):
         client = TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 12345))
         controller = PlaybackController(TargetManager(), lambda *a: FakeTracker(), FakeExtractor)
         with (
+            patch.object(controller, "start_live", partial(controller.start_live, device="cpu")),
             patch.object(live_api, "playback", controller),
             patch.object(live_api, "_source", None),
             patch.object(live_api.gateway, "enabled", return_value=False) as enabled,
