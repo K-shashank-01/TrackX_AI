@@ -24,17 +24,14 @@ class CandidateAssociator:
     def reset(self): self.previous.clear()
 
     def evaluate(self,camera_id,candidates,references,last_position=None,last_time_s=None,
-                 epsilon_m=None,timing_verified=False,calibration_verified=False,local_return=False,
-                 local_reference=None):
-        # local_reference is an operator-confirmed crop from this same camera. It
-        # helps scoring but does not count towards the five verified references.
+                 epsilon_m=None,timing_verified=False,calibration_verified=False,local_return=False):
         if not references:
             self.previous.pop(camera_id,None)
             return {'status':'unresolved','reason':'select a person to create a reference'}
         scores={}; by_key={}; spatially_valid={}
         for c in candidates:
             if not isfinite(c.quality) or c.quality<.7 or c.embedding is None: continue
-            score=appearance_score((*references,local_reference) if local_reference else references,c.embedding)
+            score=appearance_score(references,c.embedding)
             if score is None: continue
             gate=None
             if timing_verified and calibration_verified and c.source_time_s is not None and last_time_s is not None:

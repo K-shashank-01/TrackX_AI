@@ -69,8 +69,8 @@ export function RunPlayback() {
     try {
       selecting.current = true;
       setMessage("Finding the person you picked...");
-      await request(state?.target.global_track_id ? "/api/target/confirm-visible-match" : "/api/target/select", {observation_id:track.observation_id,frame_id:track.frame_id,source_time_s:track.source_time_s});
-      setMessage(state?.target.global_track_id ? "Match confirmed." : "Person selected.");
+      const result = await request(state?.target.global_track_id ? "/api/target/confirm-visible-match" : "/api/target/select", {observation_id:track.observation_id,frame_id:track.frame_id,source_time_s:track.source_time_s});
+      setMessage(state?.target.global_track_id ? `Match confirmed. ${result.reference_count} view${result.reference_count === 1 ? "" : "s"} of this person saved.` : "Person selected. Confirm them in other cameras to improve matching.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Selection failed"); }
     finally { selecting.current = false; }
   };
@@ -198,7 +198,7 @@ export function RunPlayback() {
     <details className="settings-panel"><summary><span>Playback &amp; calibration settings</span><span className="settings-chevron" aria-hidden="true">&#8964;</span></summary>
       <div className="settings-content">
         <details className="validation-details"><summary>Matching and map details</summary>
-        <p>{state?.target.reference_count || 0} verified views. Automatic handoff needs five, checked camera timing and consistent locations.</p>
+        <p>{state?.target.reference_count || 0} verified views. Each match you confirm adds one. Automatic handoff needs five, checked camera timing and consistent locations.</p>
         <p>{state?.position_reason}</p>
         <div className="map-calibration"><div><span>Camera calibration</span><strong>{verified} / {files.length} checked</strong></div><div className="calibration-chips">{files.map((_,index) => { const i=index+1; const value=floor?.cameras[cameraId(i)]; const ok=value?.startsWith("validated"); return <span className={ok ? "cal-chip is-verified" : "cal-chip"} key={i} title={value || "No calibration loaded"}>C{i}</span>; })}</div></div>
         {Object.entries(state?.cameras || {}).map(([camera,view]) => <div key={camera}><strong>{cameraName(camera)}</strong>

@@ -36,6 +36,8 @@ Thresholds were chosen on half of the people and checked on the other half (thre
 
 With its original interval, the earlier code followed 17.2% in the one-click scenario, the same as now. The one-click gain is in suggestions: 212 correct and 18 wrong, against 4 and 0 before. After an operator has already confirmed the visible cameras, the remaining suggestions are much less reliable (38 correct, 28 wrong), because the person is often absent. Suggestions always need a visual check.
 
+These before/after figures were measured before confirmed matches were added to the gallery. That later change was measured separately: when the operator confirmed the person in just one other camera, correct suggestions rose from 147 to 172 and wrong ones stayed at 25. The share of time the person was followed did not change (30.3%). With one confirmation in every camera, it rose from 56.4% to 57.4%.
+
 Map error was .11-.12 m median and .19-.22 m at the 95th percentile. This is a best case: labelled boxes have accurate feet and the dataset calibration is precise.
 
 ## Detector and tracker
@@ -49,7 +51,7 @@ Validation error is at most .21 m. Coverage is only 19-38% of each image, so peo
 
 ## Remaining limitations, most important first
 
-1. One reference view is weak across cameras. Five references raised correct top matches from 83.4% to 93.2%, but adding them is a manual step inside the settings panel.
+1. One reference view is weak across cameras. Five references raised correct top matches from 83.4% to 93.2%, so an operator needs to confirm several clear, different views before matching is at its best.
 2. Automatic handoff needs start and end skew of at most 50 ms. The project's recordings have no such measurement, so handoff there stays manual.
 3. Only one person can be followed at a time, and identities do not persist between runs.
 4. A same-camera return is automatic only within three seconds.

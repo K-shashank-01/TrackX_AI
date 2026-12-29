@@ -353,7 +353,6 @@ class PlaybackController:
                     from backend.identity.gating import reachable
                     with self.target.lock:
                         refs=self.target.original_references
-                        local_reference=self.target.operator_anchors.get(camera)
                         confirmed=dict(self.target.last_reliable_by_camera)
                         active=set(self.target.members)
                     calibration=registry.snapshot()
@@ -403,8 +402,7 @@ class PlaybackController:
                         latest[2] if latest else None,latest[0] if latest else None,epsilon,
                         timing_verified=ready,calibration_verified=ready,
                         local_return=bool(ready and latest and latest[1]==camera and
-                                          same_camera.member[:3]==candidates[0].key[:3]),
-                        local_reference=local_reference)
+                                          same_camera.member[:3]==candidates[0].key[:3]))
                     if searching_here and association_target and sample_due:
                         suggestion=return_search.evaluate(selected,candidates,colours,stamp,
                             latest[2] if latest else None,latest[0] if latest else None,epsilon)

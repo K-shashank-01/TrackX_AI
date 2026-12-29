@@ -5,8 +5,8 @@ from math import isfinite
 from threading import RLock
 from uuid import uuid4
 
-from .scoring import (CONTINUITY_THRESHOLD, DOUBT_LIMIT_S, MISMATCH_THRESHOLD,
-                      appearance_score, normalize_embedding)
+from .scoring import (CONTINUITY_THRESHOLD, DOUBT_LIMIT_S, DUPLICATE_THRESHOLD,
+                      MISMATCH_THRESHOLD, appearance_score, normalize_embedding)
 
 
 @dataclass(frozen=True)
@@ -73,7 +73,8 @@ class TargetManager:
             # Crop that established membership in each camera. The same person can
             # score below .60 between cameras, so continuity also needs a local view.
             self.anchors={}
-            self.operator_anchors={}
+            # Gallery view added by the current confirmation in each camera.
+            self.confirmed_views={}
             self.stream_progress={}
             self.history=deque(maxlen=self.max_history)
             self.status='LOST'
@@ -166,7 +167,7 @@ class TargetManager:
             self.last_reliable_by_camera={e.camera_id:e}
             self.doubtful_since={}
             self.anchors={e.camera_id:e.embedding}
-            self.operator_anchors={}
+            self.confirmed_views={}
             self.history.clear()
             self.status='TRACKING'
             return self.snapshot()
@@ -234,9 +235,11 @@ class TargetManager:
             return self.snapshot()
 
     def confirm_operator_match(self, observation_id, frame_id, source_time_s, max_age_s=.25):
-        """Explicit human confirmation; never trains or modifies the reference gallery.
+        """Explicit human confirmation, which also adds a view to the gallery.
 
-        The operator may correct a wrong track already followed in this camera.
+        The operator may correct a wrong track already followed in this camera;
+        the view added by that mistaken confirmation is then removed.
+        Automatic matches never add views.
         """
         with self.lock:
             e=self.observations.get(observation_id)
@@ -245,9 +248,16 @@ class TargetManager:
             progress=self.stream_progress.get((e.run_id,e.camera_id,e.stream_session_id))
             if not progress or progress[1]-e.source_time_s>max_age_s:
                 raise ValueError('Candidate expired. Click the current box again.')
+            replaced=self.members.get(e.camera_id)
             self.confirm_gated_candidate(observation_id,replace_existing=True)
             self.membership_methods[e.camera_id]='operator-confirmed'
-            self.operator_anchors[e.camera_id]=e.embedding
+            previous=self.confirmed_views.pop(e.camera_id,None)
+            if previous is not None and replaced is not None and replaced!=e.member:
+                self.original_references=tuple(r for r in self.original_references if r!=previous)
+            if (len(self.original_references)<10 and
+                    appearance_score(self.original_references,e.embedding)<DUPLICATE_THRESHOLD):
+                self.original_references=(*self.original_references,e.embedding)
+                self.confirmed_views[e.camera_id]=e.embedding
             return self.snapshot()
 
     def snapshot(self):

@@ -10,6 +10,7 @@ CONFIRM_THRESHOLD=.70    # automatic confirmation, on top of the evidence gates
 RETURN_THRESHOLD=.75     # automatic same-camera return within three seconds
 CONTINUITY_THRESHOLD=.60 # doubtful sample of the person already being followed
 MISMATCH_THRESHOLD=.45   # clearly a different person
+DUPLICATE_THRESHOLD=.95  # a crop this similar adds no new view of the person
 DOUBT_LIMIT_S=1.0        # how long doubtful samples may continue before release
 
 

@@ -117,9 +117,44 @@ class PersistenceTests(unittest.TestCase):
         m.record(evidence('b1',camera='C2',embedding=similar(.50))); m.confirm_operator_match('b1',1,1.)
         for i in range(2,8): m.record(evidence(f'b{i}',camera='C2',frame=i,time=1+i*.4,embedding=similar(.52)))
         self.assertIn('C2',m.members)
-        self.assertEqual(len(m.original_references),1)
         m.record(evidence('swap',camera='C2',frame=9,time=5.,embedding=[0.,0.,1.]+[0.]*509))
         self.assertNotIn('C2',m.members)
+
+    def test_operator_confirmation_adds_a_view_that_improves_matching(self):
+        m=TargetManager(); m.record(evidence()); m.select('1',1,1.)
+        def suggested():
+            a=CandidateAssociator()
+            for t in (1.,1.1,1.2):
+                r=a.evaluate('C3',[Candidate(('r','C3','s',1,0),tuple(similar(.45)),None,t,.9)],m.original_references)
+            return r['status']
+        self.assertEqual(suggested(),'unresolved')
+        m.record(evidence('b',camera='C2',embedding=similar(.50)))
+        self.assertEqual(m.confirm_operator_match('b',1,1.)['reference_count'],2)
+        self.assertEqual(suggested(),'candidate')
+
+    def test_only_new_operator_confirmed_views_are_added(self):
+        m=TargetManager(); m.record(evidence()); m.select('1',1,1.)
+        m.record(evidence('auto',camera='C2',embedding=similar(.50))); m.confirm_gated_candidate('auto')
+        self.assertEqual(len(m.original_references),1)
+        m.record(evidence('same',camera='C3',embedding=similar(.97)))
+        self.assertEqual(m.confirm_operator_match('same',1,1.)['reference_count'],1)
+        for i in range(12):
+            view=[0.]*512; view[0]=.5; view[i+2]=.75**.5
+            m.record(evidence(f'v{i}',camera=f'D{i}',embedding=view)); m.confirm_operator_match(f'v{i}',1,1.)
+        self.assertEqual(len(m.original_references),10)
+
+    def test_correcting_a_confirmation_removes_its_wrong_view(self):
+        m=TargetManager(); m.record(evidence()); m.select('1',1,1.); original=m.original_references[0]
+        wrong=[0.,0.,1.]+[0.]*509
+        m.record(evidence('wrong',camera='C2',embedding=wrong)); m.confirm_operator_match('wrong',1,1.)
+        self.assertEqual(len(m.original_references),2)
+        m.record(replace(evidence('right',camera='C2',embedding=similar(.5)),local_track_id=9))
+        m.confirm_operator_match('right',1,1.)
+        self.assertEqual(m.original_references,(original,m.observations['right'].embedding))
+        # A later confirmation after losing them is another view, not a correction.
+        m.invalidate_camera('C2')
+        m.record(replace(evidence('later',camera='C2',frame=2,time=2.,embedding=[.7,0.,0.,.51**.5]+[0.]*508),local_track_id=12))
+        self.assertEqual(m.confirm_operator_match('later',2,2.)['reference_count'],3)
 
     def test_moderate_similarity_suggests_but_does_not_confirm(self):
         refs=tuple(tuple(similar(1.)) for _ in range(5)); a=CandidateAssociator()
