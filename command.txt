@@ -1,0 +1,33 @@
+Invoke-RestMethod "http://127.0.0.1:8000/api/live/status" |
+ConvertTo-Json -Depth 10
+----------------------------------------------------------------------------------------------------------------
+run in power shell
+
+Invoke-RestMethod -Method Post `
+-Uri "http://127.0.0.1:8000/api/live/start" `
+-ContentType "application/json" `
+-Body '{}'
+----------------------------------------------------------------------------------------------------------------
+run in powershell as Administrator
+
+$newPhone = "172.20.10.6"
+
+foreach ($name in @("TrackX-Temp-HTTPS","TrackX-Temp-WebRTC")) {
+    $rule = Get-NetFirewallRule -Name $name
+    $existing = ($rule | Get-NetFirewallAddressFilter).RemoteAddress
+    $updated = @($existing) + @($newPhone)
+    Set-NetFirewallRule -Name $name -RemoteAddress ($updated | Select-Object -Unique)
+}
+
+Get-NetFirewallRule -Name "TrackX-Temp-HTTPS","TrackX-Temp-WebRTC" |
+Get-NetFirewallAddressFilter |
+Format-List LocalAddress,RemoteAddress
+----------------------------------------------------------------------------------------------------------------
+install certificates
+-----------------------------------------------------------------------------------
+invoke explicitly
+
+Invoke-RestMethod -Method Post `
+-Uri "http://127.0.0.1:8000/api/live/start" `
+-ContentType "application/json" `
+-Body '{}'

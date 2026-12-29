@@ -2,6 +2,23 @@
 
 **Daily use on the configured laptop** — Double-click [Start-TrackX.cmd](Start-TrackX.cmd). It opens one dashboard with **Recorded**, **Live** and **Calibration**. If the [phone setup](streaming/README.md) is available the launcher starts the private gateway and MediaMTX. Pairing and tracking require operator action. Without that setup you can still use recordings and calibration. To skip phone services explicitly, run `Start-TrackX.cmd --recorded` in a fresh session. The older live shortcut calls the same launcher.
 
+## Measure performance and check calibration
+
+Open **System diagnostics** in Recorded or Live. It works before tracking starts for checking calibration and available hardware. On the configured laptop, CPU and RAM readings use psutil. NVIDIA readings use nvidia-ml-py and NVML device 0. Both packages are in `backend/requirements.txt`. A dash means that a sensor or measurement is unavailable.
+
+1. Start tracking and wait until all intended cameras are updating. For a realistic test, select someone before measuring.
+2. Expand **System diagnostics**, choose **Start benchmark** and run a representative scene. The benchmark continues with the panel collapsed. Pauses and outages count toward elapsed time.
+3. Choose **Stop benchmark**, then **Export JSON**. Ending tracking also finishes the benchmark. The latest completed report stays in backend memory until the next benchmark, reset or backend shutdown. **Reset metrics** clears the report and counters while leaving tracking and calibration alone.
+
+Active FPS uses a five-second window. Session timing summaries use samples since launch or reset. Exported rates and counts cover only the benchmark interval. Input frames, detector batches and completed previews are counted at different times, so an in-flight batch may span a measurement boundary. The report includes calibration health at the start, tracking settings, frame sizes where available, and system-wide mean and peak resource use sampled about once per second. It excludes images, names, embeddings, stream URLs and map coordinates.
+
+**Reading the results**
+
+- Live latency starts when a decoded image arrives and ends when the preview is ready. Measure capture, network and browser delay separately. Recorded latency measures processing after scheduling. The two measures are different.
+- Detection time is per batch. Tracking can include the bundled detector or internal appearance model. ReID time covers separate appearance extraction on sampled frames. Times are wall-clock measures. Median and P95 are nearest-rank estimates from a bounded histogram.
+- Live decode covers packet decoding and BGR conversion. Recorded input time includes file reads. Recorded stride and seek exclusions are intentional. Live drops count discarded decoded frames. Jitter measures variation in decoded arrival spacing within connections.
+- Calibration health lists missing matrices, validation pair counts, P95 error in metres, image coverage and warnings for changed aspect ratios or reconnects. Coverage is the fraction of the camera image within the calibrated polygon. It does not measure the building area covered. Warnings are advisory. Fix the indicated issue in Calibration and reimport the export.
+
 ## Import your own floor plan
 
 1. Open **Calibration**. Draw the outline and rooms in metres and choose **Apply drawing to calibration**. An uploaded reference image is a tracing aid. The export contains the vector drawing.

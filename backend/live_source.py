@@ -2,7 +2,7 @@
 from collections import deque
 from dataclasses import dataclass, field
 from threading import Condition, Event, Thread
-from time import monotonic
+from time import perf_counter
 
 import numpy as np
 
@@ -11,7 +11,7 @@ import numpy as np
 class Frame:
     camera: str
     image: np.ndarray
-    timestamp: float  # laptop monotonic time relative to session start
+    timestamp: float  # laptop perf_counter time relative to session start
     sequence: int
     epoch: int
     pts: float | None  # stream-relative seconds, never a common clock
@@ -31,20 +31,38 @@ class Slot:
     processed: deque = field(default_factory=lambda: deque(maxlen=120))
 
 
-def decode(url):
+def _timed_decode(url):
     import av
     # Bound blocking I/O, including when a publisher disappears mid-stream.
     with av.open(url, options={"rtsp_transport": "tcp", "fflags": "nobuffer"},
                  timeout=(4.0, 2.0)) as container:
         stream = container.streams.video[0]
-        for frame in container.decode(stream):
-            if frame.width * frame.height > 1920 * 1080:
-                raise ValueError("Live input exceeds 1080p")
-            yield frame.time, frame.to_ndarray(format="bgr24")
+        # Time the decoder after demux, excluding blocking network reads.
+        # Buffered codecs can consume several packets before yielding a frame.
+        pending = 0.
+        for packet in container.demux(stream):
+            start = perf_counter()
+            frames = packet.decode()
+            pending += perf_counter() - start
+            if not frames:
+                continue
+            per_frame = pending / len(frames)
+            pending = 0.
+            for frame in frames:
+                if frame.width * frame.height > 1920 * 1080:
+                    raise ValueError("Live input exceeds 1080p")
+                start = perf_counter()
+                image = frame.to_ndarray(format="bgr24")
+                yield frame.time, image, 1000 * (per_frame + (perf_counter() - start))
+
+
+def decode(url):
+    for pts, image, _ in _timed_decode(url):
+        yield pts, image
 
 
 class LiveSource:
-    def __init__(self, urls, reader=decode, fps=10, window=.012, max_age=.25, clock=monotonic):
+    def __init__(self, urls, reader=decode, fps=10, window=.012, max_age=.25, clock=perf_counter):
         self.urls = dict(urls)
         if not urls or not 0 < fps <= 60 or not 0 <= window < max_age:
             raise ValueError("Invalid live source settings")
@@ -55,11 +73,17 @@ class LiveSource:
         self.condition = Condition()
         self.closed = Event()
         self.workers = []
+        self.metrics = None
 
     def now(self):
         return self.clock() - self.origin
 
-    def _offer(self, camera, image, pts, first):
+    def _drop(self, camera, slot):
+        slot.dropped += 1
+        if self.metrics is not None:
+            self.metrics.drop(camera)
+
+    def _offer(self, camera, image, pts, first, decode_ms=None):
         with self.condition:
             if self.closed.is_set():
                 return
@@ -68,12 +92,16 @@ class LiveSource:
             if first:
                 slot.epoch += 1
                 slot.sample = None
+                if slot.epoch > 1 and self.metrics is not None:
+                    self.metrics.reconnect(camera)
+            if self.metrics is not None:
+                self.metrics.input(camera, decode_ms)
             sample = image[::16, ::16]
             if not np.array_equal(sample, slot.sample):
                 slot.sample = sample.copy()
                 slot.changed = now
             if slot.sequence > slot.consumed:
-                slot.dropped += 1
+                self._drop(camera, slot)
             slot.sequence += 1
             slot.latest = Frame(camera, image, now, slot.sequence, slot.epoch, pts)
             slot.state = "live"
@@ -84,10 +112,11 @@ class LiveSource:
         while not self.closed.is_set():
             first = True
             try:
-                for pts, image in self.reader(self.urls[camera]):
+                reader = _timed_decode if self.reader is decode else self.reader
+                for item in reader(self.urls[camera]):
                     if self.closed.is_set():
                         return
-                    self._offer(camera, image, pts, first)
+                    self._offer(camera, item[1], item[0], first, item[2] if len(item) == 3 else None)
                     first = False
                     delay = .5
             except Exception:
@@ -95,6 +124,10 @@ class LiveSource:
                 pass
             with self.condition:
                 slot = self.slots[camera]
+                if self.closed.is_set():
+                    return
+                if slot.sequence > slot.consumed:
+                    self._drop(camera, slot)
                 slot.state = "reconnecting"
                 slot.latest = None
                 slot.consumed = slot.sequence
@@ -103,11 +136,11 @@ class LiveSource:
 
     def _ready(self, now):
         ready = []
-        for slot in self.slots.values():
+        for camera, slot in self.slots.items():
             if slot.latest is None or slot.sequence == slot.consumed:
                 continue
             if now - slot.latest.timestamp > self.max_age or now - slot.changed > 3:
-                slot.dropped += 1
+                self._drop(camera, slot)
                 slot.consumed = slot.sequence
             elif now >= slot.next_due:
                 ready.append(slot)
@@ -172,6 +205,6 @@ class LiveSource:
             for slot in self.slots.values():
                 slot.latest = slot.sample = None
         # Decoder threads own their containers. Closing from another thread is unsafe.
-        deadline = monotonic() + 4.5
+        deadline = perf_counter() + 4.5
         for worker in self.workers:
-            worker.join(max(0, deadline - monotonic()))
+            worker.join(max(0, deadline - perf_counter()))

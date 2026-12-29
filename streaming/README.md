@@ -27,6 +27,10 @@ Use `TRACKX_CERT` and `TRACKX_KEY` to override individual TLS paths. The launche
 
 ## Operate and verify
 
+For PowerShell or other API clients, posting `{}` to `/api/live/start` starts Camera 1 and Camera 2. The dashboard sends its selected `camera_count` explicitly. A separate API request cannot read the browser's saved preference.
+
+In **Live**, set **Live cameras** to 1, 2 or 3 before starting tracking. The default is two and the browser remembers your choice. With two selected, pair Camera 1 and Camera 2. Only those two readers and trackers start. To change the count, stop tracking first. Stop streaming on unused phones separately, since reducing the count leaves existing publishers connected.
+
 - Generate a QR code for one camera. Treat it like a password. It is valid once for two minutes. Generating another code immediately revokes that slot's previous publisher. The fragment stays out of HTTP access logs.
 - Scan on the phone, verify HTTPS trust, grant camera access and start streaming. Keep the page foregrounded. Check the correct slot and a moving image before adding two more phones. Verify other LAN devices cannot reach dashboard or relay control ports.
 - The HTTPS gateway sends the completed [WHIP offer](https://www.rfc-editor.org/rfc/rfc9725.html) to local MediaMTX, using a fixed path selected by the token. WebRTC media travels directly to MediaMTX. The AI receives RTSP over loopback TCP with [read-only permissions](https://mediamtx.org/docs/features/authentication). Recording is disabled.
@@ -45,6 +49,8 @@ Mount each phone in a fixed orientation. Open **Calibration**, choose a camera a
 - Each RTSP reader owns its PyAV container, retries with exponential backoff and retains only the latest decoded BGR frame. The scheduler discards samples older than 250 ms at dispatch and waits up to 12 ms for nearby arrivals. The default cap is 10 processed frames per second per camera. Drops are expected at 15 FPS input. The frozen warning uses an unchanged pixel sample for three seconds and may also flag a static scene.
 - The shared playback controller batches YOLO detections and assigns outputs to individual BoT-SORT trackers. Recorded playback retains presentation-time ordering. Live appearance sampling counts processed frames so dropped frames cannot indefinitely skip ReID. Reconnection invalidates the old local track IDs and calibration while preserving selected references.
 - Stream PTS and laptop arrival time are distinct. Neither establishes a common capture clock. Live cross-camera automatic confirmation and fusion stay disabled until offset and drift can be measured with shared visible events. Verify handoffs manually.
+- Select a clear person in Camera 1. Blue means tracked. Green suggests a possible match. For Camera 2, click the correct box (even if orange) only after visually checking the person. Confirmation keeps that angle for the current camera stream. Use **Add verified view** on a clear, distinct angle to share it across cameras for this target. Reconnecting resets the camera-specific angle.
+- For a short same-camera occlusion, automatic recovery of a changed track ID needs three strong observations with reachable foot positions inside a validated calibration area. Outside that area or after a longer absence, check the search reason under the feed and confirm manually. OSNet similarity is a comparison score, not a probability.
 - The laptop dashboard polls the existing JPEG and metadata snapshots together to keep clickable observations aligned. This costs CPU and bandwidth. A future independent WebRTC preview requires verified frame-to-observation alignment before it can support selection.
 - The reader accepts RTSP sources. Future CCTV provisioning should supply trusted operator-configured URLs to LiveSource through a server-side registry. Phone and dashboard requests cannot set arbitrary reader URLs.
 

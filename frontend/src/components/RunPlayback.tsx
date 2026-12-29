@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 
 import { LiveControls, useLiveHealth } from "./LiveControls";
+import { Diagnostics } from "./Diagnostics";
 
 const API = "http://127.0.0.1:8000";
 type Track = { observation_id: string; local_track_id: number; frame_id: number; source_time_s: number; bbox_xyxy: number[]; reference_available: boolean; reference_reason?:string | null; candidate_score?:number };
 type View = { source_time_s:number; width: number; height: number; image_base64: string; video_time_s: number; tracks: Track[]; ended?: boolean; shadow_match?:{status:string; reason?:string; observations?:number} | null };
 type Target = { selected_camera?:string; global_track_id: string | null; identity_status: string; reference_count: number; gallery_ready: boolean; cross_camera_auto_confirmation:boolean; memberships: { camera_id: string; local_track_id: number; association_method?:string }[] };
 type Position = {age_s?:number;source_time_s:number;x_m:number; y_m:number; camera_id:string; status:string; break_before:boolean};
-type State = { mode?:"live"|"recorded"; tracker?:string; device?:string; state: string; paused: boolean; error: string | null; time_quality: string; cameras: Record<string, View>; target: Target; position:Position | null; held_estimate?:Position | null; provisional_position?:Position | null; position_reason?:string | null; last_known_position?:Position | null; trajectory:Position[] };
+type State = { camera_count?:number; mode?:"live"|"recorded"; tracker?:string; device?:string; state: string; paused: boolean; error: string | null; time_quality: string; cameras: Record<string, View>; target: Target; position:Position | null; held_estimate?:Position | null; provisional_position?:Position | null; position_reason?:string | null; last_known_position?:Position | null; trajectory:Position[] };
 type Floor = {loaded:boolean; floor_vertices?:number[][]; cameras:Record<string,string>; floor_image_available?:boolean; validation_warnings?:Record<string,string>};
 const cameraId = (number:number) => `CAM_${String(number).padStart(2,"0")}`;
 
@@ -24,7 +25,18 @@ export function RunPlayback() {
   const active = snapshot?.state === "running" || snapshot?.state === "starting" || snapshot?.state === "stopping";
   const live = active ? snapshot?.mode === "live" : showLive;
   const state = (snapshot?.mode === "live") === live ? snapshot : null;
-  const files = live ? ["","",""] : recordings;
+  const [preferredCount,setPreferredCount] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("trackx.liveCameraCount"));
+      if ([1,2,3].includes(saved)) return saved;
+    } catch { /* Browser storage is optional. */ }
+    return 2;
+  });
+  const liveCount = live && active ? state?.camera_count ?? preferredCount : preferredCount;
+  const files = live ? Array<string>(liveCount).fill("") : recordings;
+  useEffect(() => {
+    if (active && live) setShowLive(true);
+  }, [active,live]);
   const health = useLiveHealth(live);
   const calibrationPath = live ? "/api/live/calibration" : "/api/calibration";
   const [loadedFloor,setFloor] = useState<{path:string;data:Floor}>();
@@ -173,8 +185,11 @@ export function RunPlayback() {
     {visited && <iframe className="calibration-frame" title="Camera calibration and floor plan" src="/calibration.html"
       aria-hidden={!calibration} onLoad={e=>e.currentTarget.contentWindow?.dispatchEvent(new Event("resize"))}/>}
     <section hidden={calibration} className="workspace" aria-label={live ? "Live camera workspace" : "Recorded camera workspace"}>
-    {live && <LiveControls active={active} start={async()=>{
-      try { await request("/api/live/start",{}); setMessage("Keep the phone page open. Stop streaming on the phone when finished."); }
+    {live && <LiveControls active={active} count={liveCount} onCountChange={n=>{
+      setPreferredCount(n);
+      try { localStorage.setItem("trackx.liveCameraCount",String(n)); } catch { /* Session only. */ }
+    }} start={async()=>{
+      try { await request("/api/live/start",{camera_count:liveCount}); setMessage("Keep the phone page open. Stop streaming on the phone when finished."); }
       catch(e) { setMessage(e instanceof Error ? e.message : "Unable to start live tracking."); }
     }}/>}
     <div className="workspace-heading">
@@ -193,12 +208,16 @@ export function RunPlayback() {
       {selectedId && <button className="text-button clear-target" onClick={() => void clearTarget()}>Choose someone else</button>}
     </div>
 
+    <Diagnostics key={live ? "live" : "recorded"} live={live} running={running} count={files.length} hidden={calibration}/>
     <div className="workspace-layout">
       <div className="feed-area">
         <div className="panel-title"><div><h3>Camera feeds</h3><p>{selectedId ? "Blue is your person. Check green boxes before confirming." : "Choose an orange box to start following someone."}</p></div><span className="count-badge">{String(files.length).padStart(2,'0')} CAMERAS</span></div>
         <div className="feed-grid">{files.map((_,index) => { const i=index+1;
           const camera=cameraId(i), status=health[camera];
+          const member=state?.target.memberships.find(m => m.camera_id===camera);
           const view=live && (!active || status?.state!=="live" || status.age_ms==null || status.age_ms>2500) ? undefined : state?.cameras[camera];
+          const current=member && view?.tracks.find(t=>t.local_track_id===member.local_track_id);
+          const suggestion=view?.tracks.find(t=>t.candidate_score!==undefined);
           return <article className="feed-card" key={camera}>
             <div className="feed-heading"><div className="feed-name"><span className="feed-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 5-3v10l-5-3"/></svg></span><div><strong>Camera {String(i).padStart(2,"0")}</strong></div></div><span className={`feed-status ${view && !view.ended ? "has-feed" : ""}`}><span />{live ? (active ? status?.state || "Waiting" : "Stopped") : view?.ended ? "Ended" : view ? `${view.video_time_s.toFixed(1)}s` : "Waiting"}</span></div>
             {view ? <div className="feed-image" style={{display:"flex",justifyContent:"center"}}><div style={{position:"relative",height:"100%",aspectRatio:`${view.width}/${view.height}`,maxWidth:"100%"}}><img alt={camera + (live ? " live feed" : " recording")} src={`data:image/jpeg;base64,${view.image_base64}`} />
@@ -211,6 +230,13 @@ export function RunPlayback() {
                 return <button key={track.local_track_id} disabled={selected} className={`detection-box ${selected ? "is-selected" : match ? "is-match" : ""}`} title={selected ? "Following this person" : selectedId ? "Confirm this is the same person" : "Follow this person"} aria-label={`${selectedId ? 'Confirm match for' : 'Select'} person ${track.local_track_id} in ${camera}`} onPointerDown={e => { if (e.isPrimary && e.button === 0 && !selected) void select(track); }} onClick={e => { if (e.detail === 0 && !selected) void select(track); }} style={{left:`${x1/view.width*100}%`,top:`${y1/view.height*100}%`,width:`${(x2-x1)/view.width*100}%`,height:`${(y2-y1)/view.height*100}%`}}>{label && <span style={{top:y1/view.height>.10 ? "-24px" : "100%",left:x1/view.width>.6 ? "auto" : 0,right:x1/view.width>.6 ? 0 : "auto"}}>{label}</span>}</button>;
               })}
             </div></div> : <div className="feed-empty"><span className="feed-empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 5-3v10l-5-3"/></svg></span><strong>No video yet</strong><span>{live ? "Pair a phone and start streaming" : "Start playback to view this camera"}</span></div>}
+            {live && view && selectedId && <div className="reid-status">
+              {member && current ? <><span>{member.association_method==="reacquired" ? "Reacquired" : "Following"} · {state?.target.reference_count}/10 verified views</span>
+                  {current.reference_available && <button type="button" className="text-button" onClick={()=>void addReference(current)}>Add verified view</button>}</> :
+                member ? "Temporarily out of view. Checking for a return." : suggestion ?
+                <span>Possible match · OSNet similarity {suggestion.candidate_score?.toFixed(2)}. Click the green box only if you recognize them.</span> :
+                <span>Searching · {view.shadow_match?.reason || "Checking appearance"}</span>}
+            </div>}
             {live && status && <div className="live-stats">{status.fps.toFixed(1)} fps · {status.dropped} dropped
               {view && <a href={API+"/api/live/frame/"+camera} download={camera+".jpg"}>Calibration frame</a>}
             </div>}

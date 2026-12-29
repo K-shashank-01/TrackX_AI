@@ -27,14 +27,15 @@ from backend.identity.api import target_manager
 from backend.identity.target_manager import Evidence
 from backend.playback_api import router as playback_router
 from backend.identity.calibration_api import router as calibration_router
-from backend import live_api, live_gateway
+from backend import diagnostics, live_api, live_gateway
 
 
 @asynccontextmanager
 async def lifespan(app):
     live_gateway.start_gateway()
     try:
-        yield
+        with diagnostics.monitoring():
+            yield
     finally:
         if live_api.active():
             live_api.playback.stop()
@@ -53,6 +54,7 @@ app.include_router(playback_router)
 app.include_router(calibration_router)
 app.include_router(live_gateway.router)
 app.include_router(live_api.router)
+app.include_router(diagnostics.router)
 
 
 @app.middleware("http")

@@ -63,6 +63,7 @@ class TargetManager:
             self.global_id=None
             self.run_id=None
             self.original_references=()
+            self.operator_views={}
             self.selected_evidence=None
             self.members={}
             self.membership_methods={}
@@ -116,7 +117,7 @@ class TargetManager:
                 if previous is None or evidence.source_time_s > previous.source_time_s:
                     # A local track number alone is not permanent proof of identity.
                     # Appearance similarity is a provisional threshold, not a probability.
-                    score=appearance_score(self.original_references,evidence.embedding)
+                    score=appearance_score(self.references_for(evidence.member),evidence.embedding)
                     if score is not None and score < .60:
                         self.members.pop(evidence.camera_id,None)
                         self.membership_methods.pop(evidence.camera_id,None)
@@ -147,6 +148,7 @@ class TargetManager:
             self.global_id='G'+uuid4().hex[:12]
             self.run_id=e.run_id
             self.original_references=(e.embedding,)
+            self.operator_views.clear()
             self.selected_evidence=e
             self.members={e.camera_id:e.member}
             self.membership_methods={e.camera_id:'selected'}
@@ -155,6 +157,14 @@ class TargetManager:
             self.history.clear()
             self.status='TRACKING'
             return self.snapshot()
+
+    def references_for(self, member):
+        """An operator-confirmed view applies only to its own camera stream."""
+        with self.lock:
+            view=self.operator_views.get(member[1])
+            if view and view.member[:3]==member[:3]:
+                return (*self.original_references, view.embedding)
+            return self.original_references
 
     def add_verified_reference(self, observation_id):
         """Only explicit operator-verified samples from a current confirmed member."""
@@ -214,7 +224,14 @@ class TargetManager:
             progress=self.stream_progress.get((e.run_id,e.camera_id,e.stream_session_id))
             if not progress or progress[1]-e.source_time_s>max_age_s:
                 raise ValueError('Candidate expired. Click the current box again.')
-            result=self.confirm_gated_candidate(observation_id)
+            for newer in reversed(self.observations.values()):
+                if newer is e:
+                    break
+                if newer.member==e.member and newer.embedding is not None and e.embedding is not None:
+                    if appearance_score((e.embedding,),newer.embedding)<.60:
+                        raise ValueError('Appearance changed since the displayed frame. Confirm the current person again.')
+            self.confirm_gated_candidate(observation_id)
+            self.operator_views[e.camera_id]=e
             self.membership_methods[e.camera_id]='operator-confirmed'
             return self.snapshot()
 

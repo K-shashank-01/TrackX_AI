@@ -21,6 +21,7 @@ class CalibrationRegistry:
         self.error_m = {}
         self.training = {}
         self.validation_warnings = {}
+        self.validation_checks = {}
         self.image = None
 
     def read_view(self):
@@ -41,6 +42,7 @@ class CalibrationRegistry:
             self.training = candidate.training
             self.error_m = candidate.error_m
             self.validation_warnings = candidate.validation_warnings
+            self.validation_checks = candidate.validation_checks
             return self.snapshot()
 
     def _prepare(self, data):
@@ -55,12 +57,13 @@ class CalibrationRegistry:
                 continue
             if not isinstance(image, list) or not isinstance(ground, list):
                 raise ValueError('Expected validation point arrays')
+            self.validation_checks[name] = (min(len(image), len(ground)), None)
             if len(image) != len(ground):
                 self.validation_warnings[name] = 'validation point counts differ'
                 continue
             try:
                 self.validate(name, [{'image':a, 'ground_m':b} for a,b in zip(image,ground)],
-                              'Operator-provided validation points in calibration export')
+                              'Operator-provided validation points in calibration export', importing=True)
             except (ValueError, KeyError, TypeError) as error:
                 self.validation_warnings[name] = str(error)
 
@@ -74,7 +77,7 @@ class CalibrationRegistry:
                 'X-Content-Type-Options':'nosniff',
             })
 
-    def validate(self,camera_id,points,evidence,max_error_m=.5):
+    def validate(self,camera_id,points,evidence,max_error_m=.5, *, importing=False):
         if not evidence or len(points)<2 or max_error_m<=0:
             raise ValueError('at least two independent points, evidence and positive tolerance required')
         with self.lock:
@@ -99,10 +102,13 @@ class CalibrationRegistry:
             projected=cv2.perspectiveTransform(image.reshape(-1,1,2),np.asarray(calibration.matrix,dtype=float)).reshape(-1,2)
             errors=np.linalg.norm(projected-ground,axis=1)
             p95=float(np.quantile(errors,.95)); median=float(np.median(errors))
+            if importing and np.isfinite(p95):
+                self.validation_checks[camera_id] = (len(points), p95)
             if not np.isfinite(errors).all() or p95>max_error_m:
                 raise ValueError(f'validation p95 error {p95:.3f} m exceeds tolerance')
             self.floor.calibrations[camera_id]=replace(calibration,validated=True)
             self.floor.statuses[camera_id]='validated by supplied points'
+            self.validation_warnings.pop(camera_id, None)
             self.error_m[camera_id]={'median':median,'p95':p95,'evidence':evidence,'points':len(points),'inside_coverage':inside}
             return self.error_m[camera_id]
 

@@ -1,5 +1,6 @@
 """Loopback controls for the shared engine. No client-supplied stream URLs."""
 import cv2
+from pydantic import BaseModel, ConfigDict, Field
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from backend import live_gateway as gateway
@@ -11,15 +12,21 @@ router = APIRouter(prefix="/api/live", dependencies=[Depends(gateway.dashboard_o
 _source = None
 
 
+class LiveSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    camera_count: int = Field(default=2, ge=1, le=len(gateway.CAMERAS), strict=True)
+
+
 @router.post("/start")
-def start():
+def start(settings: LiveSettings = LiveSettings()):
     global _source
     if not gateway.enabled():
         raise HTTPException(503, "Configure the HTTPS gateway first. See streaming/README.md")
     with playback.lock:
-        source = LiveSource({cam: gateway.rtsp_url(cam) for cam in gateway.CAMERAS})
+        cameras = gateway.CAMERAS[:settings.camera_count]
+        source = LiveSource({cam: gateway.rtsp_url(cam) for cam in cameras})
         try:
-            run = playback.start_live(gateway.CAMERAS, source)
+            run = playback.start_live(cameras, source)
         except RuntimeError as exc:
             raise HTTPException(409, str(exc)) from exc
         _source = source
@@ -50,7 +57,7 @@ def status():
 @router.get("/frame/{camera}")
 def frame(camera: str):
     with playback.lock:
-        item = _source.current(camera) if active() and camera in gateway.CAMERAS else None
+        item = _source.current(camera) if active() and camera in playback.camera_ids else None
     if item is None:
         raise HTTPException(404, "No fresh frame")
     ok, jpeg = cv2.imencode(".jpg", item.image, [cv2.IMWRITE_JPEG_QUALITY, 95])

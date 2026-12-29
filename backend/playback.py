@@ -12,6 +12,8 @@ from uuid import uuid4
 import cv2
 
 from backend.identity.target_manager import Evidence
+from backend.live_source import LiveSource
+from backend.metrics import Metrics
 from backend.identity.fusion import MotionGate, PositionFilter
 from backend.identity.return_search import ReturnSearch, torso_colour
 
@@ -72,6 +74,7 @@ def video_frames(path):
 class PlaybackController:
     def __init__(self,target_manager, tracker_factory=None, extractor_factory=None, frame_factory=video_frames):
         self.target=target_manager
+        self.metrics=Metrics()
         self.motion=MotionGate()
         self.tracker_factory=tracker_factory
         self.tracker_name=None
@@ -158,8 +161,10 @@ class PlaybackController:
             self.position_visible=False
             self.run_id=uuid4().hex
             self.tracker_name=tracker_name
+            self.frame_stride=frame_stride
             self.device=device
             self.camera_ids=tuple(paths)
+            self.metrics.begin(self.run_id, 'live' if source is not None else 'recorded', self.camera_ids)
             self.state='starting'; self.error=None; self.cameras={}
             self.time_verified=verified
             self.max_skew_s=max(skews) if verified else None
@@ -184,6 +189,7 @@ class PlaybackController:
         with self.lock, self.target.lock:
             self.cameras.pop(camera,None)
             self.target.invalidate_camera(camera)
+            self.target.operator_views.pop(camera,None)
             self.target.last_reliable_by_camera.pop(camera,None)
             self.target.stream_progress.pop((self.run_id,camera,stream),None)
             expired=[key for key,e in self.target.observations.items() if e.stream_session_id==stream]
@@ -226,17 +232,25 @@ class PlaybackController:
             association_target=None
             return_search=ReturnSearch()
             last_ground={}
+            last_search={}
             streams={camera:uuid4().hex for camera in paths}
-            def sampled(path):
+            def sampled(camera, path):
+                # Recorded frame retrieval includes file I/O and conversion.
+                # Stride and seek exclusions are deliberate, not stream drops.
+                started=time.perf_counter()
                 for item in self.frame_factory(path):
+                    self.metrics.input(camera, (time.perf_counter()-started)*1000)
                     if item[0]%frame_stride==0 and item[1]>=start_time_s:
                         yield item
+                    started=time.perf_counter()
             if live:
+                if isinstance(source, LiveSource):
+                    source.metrics=self.metrics
                 batches=iter(source.batches(self.stop_flag))
                 epochs={}
                 processed={}
             else:
-                iters={camera:iter(sampled(path)) for camera,path in paths.items()}
+                iters={camera:iter(sampled(camera,path)) for camera,path in paths.items()}
             def timeline(camera,stamp):
                 return clocks[camera].aligned_time(stamp)+shift if clocks else stamp
             queue=[]
@@ -263,6 +277,8 @@ class PlaybackController:
                             self._retire_stream(camera,streams[camera])
                             streams[camera]=uuid4().hex
                             last_ground.pop(camera,None)
+                            last_search.pop(camera,None)
+                            self.associator.reset_camera(camera)
                             processed.pop(camera,None)
                             trackers[camera].reset()
                         epochs[camera]=item.epoch
@@ -281,7 +297,7 @@ class PlaybackController:
                 if self.stop_flag.is_set(): break
                 if self.pause_flag.is_set():
                     heapq.heappush(queue,(stamp,camera,index,frame,video_time)); continue
-                processing_started=time.monotonic()
+                processing_started=time.perf_counter()
                 tracker=trackers[camera]
                 # Dropped input frames must not starve periodic appearance checks.
                 sample_index=index
@@ -295,13 +311,21 @@ class PlaybackController:
                         batch=[(key,frame)]
                         batch.extend(((cam,idx),img) for ts,cam,idx,img,_ in queue
                                      if (live or (ts==stamp and img.shape==frame.shape)) and (cam,idx) not in pending)
+                        detect_start=time.perf_counter()
                         results=tracker.detect([img for _,img in batch])
+                        self.metrics.batch(len(batch), (time.perf_counter()-detect_start)*1000)
                         for (frame_key,_),result in zip(batch,results,strict=True):
                             pending[frame_key]=(result,processing_started)
                     detection,processing_started=pending.pop(key)
+                    tracking_start=time.perf_counter()
                     tracks=tracker.update_detection(frame,detection)
                 else:
+                    # This adapter combines detection and tracking in one call.
+                    self.metrics.batch(1,None)
+                    tracking_start=time.perf_counter()
                     tracks=tracker.track(frame)
+                track_ms=(time.perf_counter()-tracking_start)*1000
+                reid_ms=None
                 ingest_time=datetime.now(timezone.utc).isoformat()
                 with self.target.lock:
                     membership=self.target.members.get(camera)
@@ -312,6 +336,7 @@ class PlaybackController:
                     association_floor=current_floor
                     self.associator.reset()
                     last_ground.clear()
+                    last_search.clear()
                     association_target=self.target.global_id
                     return_search=ReturnSearch()
                 # A stalled feed can skip the entire occlusion. Recheck appearance
@@ -326,6 +351,18 @@ class PlaybackController:
                 items=[]; candidates=[]; candidate_ids={}; colours={}
                 selected=self.target.selected_evidence
                 searching_here=bool(selected and selected.camera_id==camera and not self.target.members.get(camera))
+                searching=bool(selected and camera not in self.target.members)
+                if live and membership:
+                    self.associator.reset_camera(camera)
+                    last_search.pop(camera,None)
+                    if selected and selected.camera_id==camera:
+                        return_search=ReturnSearch()
+                sample_due=sample_index%REID_SAMPLE_INTERVAL==0
+                if live and searching:
+                    # Every fifth frame can exceed the 1 s association window on slow feeds.
+                    sample_due=camera not in last_search or stamp-last_search[camera]>=.19
+                    if sample_due and tracks:
+                        last_search[camera]=stamp
                 for n,track in enumerate(tracks):
                     h,w=frame.shape[:2]
                     x1,y1,x2,y2=track.bbox_xyxy
@@ -336,7 +373,7 @@ class PlaybackController:
                         continue
                     feet_usable=foot_point_is_usable(track.bbox_xyxy,boxes[:n]+boxes[n+1:],(w,h))
                     colour=None
-                    if selected is None or (searching_here and sample_index%REID_SAMPLE_INTERVAL==0):
+                    if selected is None or (searching_here and sample_due):
                         colour=torso_colour(frame,clipped)
                         colours[track.local_track_id]=colour
                     feature=None; quality=0.0; reference_reason=None; deferred=None
@@ -348,19 +385,21 @@ class PlaybackController:
                         if not result.accepted:
                             reference_reason=', '.join(result.reasons)
                         elif not self.extractor_factory and (self.target.global_id is None or
-                                (sample_index%REID_SAMPLE_INTERVAL and not returning)):
+                                (not sample_due and not returning)):
                             crop=crop_from_bbox(frame,track.bbox_xyxy)
                             if crop is not None: deferred=(crop.copy(),extractor)
                             else: reference_reason='invalid person crop'
-                        elif returning or self.target.global_id is None or sample_index%REID_SAMPLE_INTERVAL==0:
+                        elif returning or self.target.global_id is None or sample_due:
+                            reid_start=time.perf_counter()
                             feature=extractor.extract(crop_from_bbox(frame,track.bbox_xyxy))
+                            reid_ms=(reid_ms or 0.)+(time.perf_counter()-reid_start)*1000
                             if feature is None: reference_reason='appearance extraction failed'
                     except (ValueError,cv2.error):
                         reference_reason='invalid person crop'
                     if returning and track.local_track_id==membership[3]:
                         from backend.identity.scoring import appearance_score
                         with self.target.lock:
-                            score=appearance_score(self.target.original_references,feature)
+                            score=appearance_score(self.target.references_for(membership),feature)
                             if self.target.members.get(camera)==membership and (score is None or score<.80):
                                 self.target.invalidate_camera(camera)
                     obs_id=f'{self.run_id}:{camera}:{streams[camera]}:{index}:{track.local_track_id}'
@@ -386,6 +425,8 @@ class PlaybackController:
                     from backend.identity.gating import reachable
                     with self.target.lock:
                         refs=self.target.original_references
+                        local_refs=self.target.references_for(candidates[0].key)
+                        local_view=local_refs[-1] if len(local_refs)>len(refs) else None
                         confirmed=dict(self.target.last_reliable_by_camera)
                         active=set(self.target.members)
                     calibration=registry.snapshot()
@@ -431,9 +472,11 @@ class PlaybackController:
                     shadow=self.associator.evaluate(camera,candidates,refs,
                         latest[2] if latest else None,latest[0] if latest else None,epsilon,
                         timing_verified=ready,calibration_verified=ready,
+                        live_search=live and len(candidates)==len(tracks),
+                        local_view=local_view if live else None,
                         local_return=bool(ready and latest and latest[1]==camera and
                                           same_camera.member[:3]==candidates[0].key[:3]))
-                    if searching_here and association_target and sample_index%REID_SAMPLE_INTERVAL==0:
+                    if searching_here and association_target and sample_due:
                         suggestion=return_search.evaluate(selected,candidates,colours,stamp,
                             latest[2] if latest else None,latest[0] if latest else None,epsilon)
                         if suggestion and (shadow['status']=='unresolved' or
@@ -462,7 +505,7 @@ class PlaybackController:
                         for item in items:
                             if item['local_track_id']==shadow['key'][3]:
                                 item['candidate_score']=shadow['score']
-                elif self.target.global_id and camera not in self.target.members and sample_index%REID_SAMPLE_INTERVAL!=0:
+                elif self.target.global_id and camera not in self.target.members and not sample_due:
                     # Preserve a recent tentative match between sampled frames,
                     # only while that exact local track remains visible.
                     previous=self.cameras.get(camera) or {}
@@ -474,18 +517,28 @@ class PlaybackController:
                         shadow=cached
                         for item in items:
                             if item['local_track_id']==key[3]: item['candidate_score']=cached['score']
+                    elif (live and cached.get('status')=='unresolved' and
+                          cached.get('target_id')==association_target and 0<=age<=.5 and items):
+                        shadow=cached
                 if self.target.global_id and camera not in self.target.members and shadow is None:
+                    if live and (sample_due or not tracks):
+                        self.associator.reset_camera(camera)
+                        if searching_here:
+                            return_search=ReturnSearch()
                     reasons=sorted({item['reference_reason'].replace('_',' ') for item in items if item['reference_reason']})
-                    shadow={'status':'unresolved','reason':'; '.join(reasons) or ('checking appearance' if tracks else 'no person detected')}
+                    shadow={'status':'unresolved','reason':'; '.join(reasons) or ('checking appearance' if tracks else 'no person detected'),
+                            'target_id':association_target,'sampled_at':stamp}
                 ok,jpeg=cv2.imencode('.jpg',frame,[int(cv2.IMWRITE_JPEG_QUALITY),75])
                 if not ok: raise ValueError(f'{camera}: could not encode preview')
                 h,w=frame.shape[:2]
                 with self.lock:
                     self.cameras[camera]={'frame_id':index,'video_time_s':video_time,'source_time_s':stamp,'width':w,'height':h,
                         'image_base64':base64.b64encode(jpeg).decode('ascii'),'tracks':items,'shadow_match':shadow,
-                        'processing_ms':(time.monotonic()-processing_started)*1000,
+                        'processing_ms':(time.perf_counter()-processing_started)*1000,
                         '_updated_monotonic':time.monotonic()}
                     if live: self.cameras[camera]['stream_epoch']=epochs[camera]
+                elapsed=source.now()-stamp if isinstance(source, LiveSource) else time.perf_counter()-processing_started
+                self.metrics.frame(camera, max(0.,elapsed)*1000, track_ms, reid_ms)
                 # Advance map history on video observations even without a polling browser.
                 if self.target.global_id and (not queue or queue[0][0]>stamp):
                     self.snapshot()
@@ -506,6 +559,7 @@ class PlaybackController:
                 else:
                     self.state='error'; self.error=f'{type(error).__name__}: {error}'
         finally:
+            self.metrics.end()
             if source is not None: source.close()
             for iterator in iters.values():
                 close=getattr(iterator,'close',None)
@@ -697,6 +751,7 @@ class PlaybackController:
             if not candidates and target['global_track_id']:
                 target={**target,'identity_status':'STALE' if stale_candidates else 'LOST'}
             return {'run_id':self.run_id,'state':self.state,'paused':self.pause_flag.is_set(),
+                    'camera_count':len(self.camera_ids),
                     'mode':'live' if self.live_calibration is not None else 'recorded',
                     'tracker':self.tracker_name,'device':self.device,
                     'error':self.error,'time_quality':self.time_quality,

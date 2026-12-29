@@ -64,3 +64,8 @@ floorplan*.svg
 *.pth
 *.onnx
 *.engine
+
+# Local benchmark downloads
+/benchmark-reports/
+TrackX-live-*.json
+TrackX-recorded-*.json

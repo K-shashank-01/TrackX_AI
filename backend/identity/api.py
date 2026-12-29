@@ -76,7 +76,8 @@ async def add_verified_reference(reference: Reference):
 async def confirm_visible_match(selection: Selection):
     try:
         await run_in_threadpool(target_manager.prepare_reference,selection.observation_id)
-        snapshot=target_manager.confirm_operator_match(selection.observation_id,selection.frame_id,selection.source_time_s)
+        snapshot=target_manager.confirm_operator_match(selection.observation_id, selection.frame_id,
+                                                       selection.source_time_s, max_age_s=.75)
         await event_manager.publish({'event_type':'target_state',**snapshot})
         return snapshot
     except ValueError as error:

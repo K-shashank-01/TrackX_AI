@@ -3,3 +3,5 @@ uvicorn[standard]
 opencv-python
 numpy
 websockets
+psutil>=5.9
+nvidia-ml-py>=12

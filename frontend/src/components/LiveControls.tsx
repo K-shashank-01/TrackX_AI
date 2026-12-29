@@ -25,7 +25,7 @@ export function useLiveHealth(live:boolean) {
   return health;
 }
 
-export function LiveControls({active,start}:{active:boolean; start:()=>Promise<void>}) {
+export function LiveControls({active,start,count,onCountChange}:{active:boolean; start:()=>Promise<void>; count:number; onCountChange:(n:number)=>void}) {
   const [enabled,setEnabled] = useState<boolean>();
   const [camera,setCamera] = useState("CAM_01");
   const [name,setName] = useState("");
@@ -73,6 +73,19 @@ export function LiveControls({active,start}:{active:boolean; start:()=>Promise<v
     finally { setBusy(false); }
   }
   return <div className="live-tools">
+    <label className="live-count">Live cameras
+      <select aria-label="Live camera count" value={count} disabled={active || busy}
+        onChange={e=>{
+          const next=Number(e.target.value);
+          onCountChange(next);
+          if (Number(camera.slice(-2)) > next) { setCamera("CAM_01"); setName(""); }
+          setInvite(undefined);
+          setNotice(next < count ? "Stop streaming on unused phones. Changing the count only changes tracking." : "");
+        }}>
+        {[1,2,3].map(n=><option key={n} value={n}>{n} {n===1 ? "camera" : "cameras"}</option>)}
+      </select>
+    </label>
+    {active && <span>Stop tracking to change the camera count.</span>}
     {!active && <button className="button button-primary" disabled={busy || !enabled} onClick={async()=>{
       setBusy(true);
       try { await start(); } finally { setBusy(false); }
@@ -82,7 +95,7 @@ export function LiveControls({active,start}:{active:boolean; start:()=>Promise<v
       <form onSubmit={e=>{e.preventDefault(); void manage("pair");}}>
         <select aria-label="Camera slot" value={camera} disabled={busy} onChange={e=>{
           setCamera(e.target.value); setName(""); setInvite(undefined); setNotice("");
-        }}>{[1,2,3].map(i=><option key={i} value={"CAM_0"+i}>Camera {i}</option>)}</select>
+        }}>{[1,2,3].slice(0,count).map(i=><option key={i} value={"CAM_0"+i}>Camera {i}</option>)}</select>
         <input aria-label="Camera name" value={name} placeholder="Name e.g. Entrance" maxLength={32} disabled={busy}
           onChange={e=>{setName(e.target.value); setInvite(undefined);}}/>
         <button className="button button-secondary" disabled={busy}>Pair phone</button>

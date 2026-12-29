@@ -74,10 +74,16 @@ class CaptureTests(unittest.TestCase):
         ):
             self.assertEqual(client.post("/api/live/start", json={}).status_code, 503)
             enabled.return_value = True
+            for invalid in (0, 4, True, 2.5, "2"):
+                self.assertEqual(client.post("/api/live/start", json={"camera_count":invalid}).status_code, 422)
             self.assertEqual(client.get("/api/playback", headers={"Host":"untrusted.example"}).status_code, 403)
             self.assertEqual(client.post("/api/live/start", json={}, headers={"Origin":"https://example.org"}).status_code, 403)
             try:
                 self.assertEqual(client.post("/api/live/start", json={}).status_code, 200)
+                self.assertEqual(controller.camera_ids, ("CAM_01", "CAM_02"))
+                self.assertEqual(controller.snapshot()["camera_count"], 2)
+                self.assertEqual(set(client.get("/api/live/status").json()["cameras"]), {"CAM_01","CAM_02"})
+                self.assertEqual(client.get("/api/live/frame/CAM_03").status_code, 404)
                 self.assertEqual(client.post("/api/live/start", json={}).status_code, 409)
                 self.assertTrue(client.get("/api/live/status").json()["active"])
                 self.assertFalse(client.get("/api/live/calibration").json()["loaded"])

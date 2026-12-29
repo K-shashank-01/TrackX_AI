@@ -27,6 +27,11 @@ main.dashboard { padding-block:16px 30px; }
 }
 .mode-nav button:hover:enabled,.button-quiet:hover,.button-secondary:hover { background:#35432f; }
 .mode-nav button[aria-pressed=true] { background:#303e2b; border-color:#526246; color:var(--sage); }
+.live-count { display:inline-flex; gap:10px; align-items:center; color:var(--sand); font-weight:600; }
+.live-count select { cursor:pointer; }
+.live-count select:disabled { cursor:default; opacity:.8; }
+.reid-status { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; padding:8px 12px; font-size:12px; color:var(--sage); background:var(--raised); }
+.reid-status button { margin-left:auto; }
 .mode-nav span { margin-left:auto; color:var(--brass); font-size:12px; }
 .calibration-frame { display:block; width:100%; height:calc(100dvh - 150px); min-height:620px; border:1px solid var(--edge); border-radius:10px; }
 .calibration-frame[aria-hidden=true] { visibility:hidden; position:fixed; left:-200vw; top:0; pointer-events:none; }
