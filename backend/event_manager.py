@@ -27,7 +27,7 @@ class EventManager:
 
         disconnected = []
 
-        for connection in self.connections:
+        for connection in list(self.connections):
             try:
                 await connection.send_text(json.dumps(data))
             except Exception:

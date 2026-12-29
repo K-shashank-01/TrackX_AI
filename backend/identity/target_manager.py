@@ -5,7 +5,8 @@ from math import isfinite
 from threading import RLock
 from uuid import uuid4
 
-from .scoring import normalize_embedding, appearance_score
+from .scoring import (CONTINUITY_THRESHOLD, DOUBT_LIMIT_S, MISMATCH_THRESHOLD,
+                      appearance_score, normalize_embedding)
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,11 @@ class TargetManager:
             self.membership_methods={}
             self.last_by_camera={}
             self.last_reliable_by_camera={}
+            self.doubtful_since={}
+            # Crop that established membership in each camera. The same person can
+            # score below .60 between cameras, so continuity also needs a local view.
+            self.anchors={}
+            self.operator_anchors={}
             self.stream_progress={}
             self.history=deque(maxlen=self.max_history)
             self.status='LOST'
@@ -116,15 +122,21 @@ class TargetManager:
                 if previous is None or evidence.source_time_s > previous.source_time_s:
                     # A local track number alone is not permanent proof of identity.
                     # Appearance similarity is a provisional threshold, not a probability.
-                    score=appearance_score(self.original_references,evidence.embedding)
-                    if score is not None and score < .60:
-                        self.members.pop(evidence.camera_id,None)
-                        self.membership_methods.pop(evidence.camera_id,None)
-                        self.last_by_camera.pop(evidence.camera_id,None)
-                        self.status='TRACKING' if self.members else 'RE_IDENTIFYING'
-                        return True
+                    score=self.continuity_score(evidence.camera_id,evidence.embedding)
+                    # Turning around or changing light often dips below the
+                    # continuity threshold briefly, so release only on a clear
+                    # mismatch or when the doubt persists.
+                    if score is not None and score >= CONTINUITY_THRESHOLD:
+                        self.doubtful_since.pop(evidence.camera_id,None)
+                    elif score is not None:
+                        since=self.doubtful_since.setdefault(evidence.camera_id,evidence.source_time_s)
+                        if score < MISMATCH_THRESHOLD or evidence.source_time_s-since >= DOUBT_LIMIT_S:
+                            self._drop_member(evidence.camera_id)
+                            self.status='TRACKING' if self.members else 'RE_IDENTIFYING'
+                            return True
                     self.last_by_camera[evidence.camera_id]=evidence
-                    self.last_reliable_by_camera[evidence.camera_id]=evidence
+                    if evidence.camera_id not in self.doubtful_since:
+                        self.last_reliable_by_camera[evidence.camera_id]=evidence
                     self.status='TRACKING'
             return True
 
@@ -152,6 +164,9 @@ class TargetManager:
             self.membership_methods={e.camera_id:'selected'}
             self.last_by_camera={e.camera_id:e}
             self.last_reliable_by_camera={e.camera_id:e}
+            self.doubtful_since={}
+            self.anchors={e.camera_id:e.embedding}
+            self.operator_anchors={}
             self.history.clear()
             self.status='TRACKING'
             return self.snapshot()
@@ -180,21 +195,32 @@ class TargetManager:
             return {'status':'candidate' if score is not None else 'unresolved','score':score,
                     'confirmed':False,'reason':'timing and calibration have not been validated'}
 
+    def _drop_member(self, camera_id):
+        self.members.pop(camera_id,None)
+        self.membership_methods.pop(camera_id,None)
+        self.last_by_camera.pop(camera_id,None)
+        self.doubtful_since.pop(camera_id,None)
+        self.anchors.pop(camera_id,None)
+
+    def continuity_score(self, camera_id, embedding):
+        """Score a followed track against the gallery and its own confirmed crop."""
+        with self.lock:
+            anchor=self.anchors.get(camera_id)
+            return appearance_score(self.original_references+((anchor,) if anchor else ()),embedding)
+
     def invalidate_camera(self, camera_id):
         with self.lock:
-            self.members.pop(camera_id,None)
-            self.membership_methods.pop(camera_id,None)
-            self.last_by_camera.pop(camera_id,None)
+            self._drop_member(camera_id)
             if not self.members:
                 self.status='LOST'
 
-    def confirm_gated_candidate(self, observation_id):
+    def confirm_gated_candidate(self, observation_id, replace_existing=False):
         """Internal only: caller must have passed timing, calibration and joint gates."""
         with self.lock:
             e=self.observations.get(observation_id)
             if not self.global_id or e is None or e.run_id!=self.run_id:
                 raise ValueError('candidate must belong to the current target run')
-            if e.camera_id in self.members:
+            if e.camera_id in self.members and not replace_existing:
                 raise ValueError('a camera already has a confirmed membership')
             if e.embedding is None or e.crop_quality is None or e.crop_quality<.7:
                 raise ValueError('candidate requires clear appearance evidence')
@@ -202,11 +228,16 @@ class TargetManager:
             self.membership_methods[e.camera_id]='automatic'
             self.last_by_camera[e.camera_id]=e
             self.last_reliable_by_camera[e.camera_id]=e
+            self.doubtful_since.pop(e.camera_id,None)
+            self.anchors[e.camera_id]=e.embedding
             self.status='TRACKING'
             return self.snapshot()
 
     def confirm_operator_match(self, observation_id, frame_id, source_time_s, max_age_s=.25):
-        """Explicit human confirmation; never trains or modifies the reference gallery."""
+        """Explicit human confirmation; never trains or modifies the reference gallery.
+
+        The operator may correct a wrong track already followed in this camera.
+        """
         with self.lock:
             e=self.observations.get(observation_id)
             if not self.global_id or e is None or e.run_id!=self.run_id or e.frame_id!=frame_id or abs(e.source_time_s-source_time_s)>1e-6:
@@ -214,8 +245,9 @@ class TargetManager:
             progress=self.stream_progress.get((e.run_id,e.camera_id,e.stream_session_id))
             if not progress or progress[1]-e.source_time_s>max_age_s:
                 raise ValueError('Candidate expired. Click the current box again.')
-            result=self.confirm_gated_candidate(observation_id)
+            self.confirm_gated_candidate(observation_id,replace_existing=True)
             self.membership_methods[e.camera_id]='operator-confirmed'
+            self.operator_anchors[e.camera_id]=e.embedding
             return self.snapshot()
 
     def snapshot(self):
