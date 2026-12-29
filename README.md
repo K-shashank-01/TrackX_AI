@@ -43,7 +43,7 @@ npm run dev
 
 Open the Vite URL, normally <http://127.0.0.1:5173>. Recordings are **not included** in the repository. Place consented recordings in `sample-videos/`, named `camera_1.mp4` through `camera_4.mp4`, or change the names under **Playback & calibration settings**. Camera 1 maps to `camera_1.mp4`, independently of any camera name burned into the video.
 
-Start playback, pause at a clear person and click their box. To share the selected ID with another camera, visually verify the person and click that box; the match is marked as operator-confirmed. Clear the target to select someone else. The floor marker is estimated from the bottom of a detected box and may be absent where visibility or calibration is insufficient. The default preview samples one frame in five; full-frame processing is available in settings.
+Start playback, pause at a clear person and click their box. To share the selected ID with another camera, visually verify the person and click that box; the match is marked as operator-confirmed. Clear the target to select someone else. The floor marker is estimated from the bottom of a detected box and may be absent where visibility or calibration is insufficient. The dashboard processes every frame by default; on a CPU, choose one in five under **Playback & calibration settings**. The device is chosen automatically: a GPU when PyTorch and ONNX Runtime can both use it, otherwise the CPU.
 
 The sample floor plan and calibration export are included. The recorded videos, model weights, downloaded datasets and generated outputs are excluded. Do not assume the sample calibration applies to different footage or camera positions. Provide measured synchronization and validation evidence before relying on automatic cross-camera confirmation or position fusion.
 
@@ -65,4 +65,4 @@ cd frontend
 npm run build
 ```
 
-Tests and synthetic demos do not establish real-world tracking accuracy. See [the architecture checklist](docs/ARCHITECTURE_CHECKLIST.md) for completed work and remaining validation.
+Tests and synthetic demos do not establish real-world tracking accuracy. See [the architecture checklist](docs/ARCHITECTURE_CHECKLIST.md) for completed work and remaining validation, and [the ReID evaluation](docs/REID_EVALUATION.md) for measured matching and mapping results.
