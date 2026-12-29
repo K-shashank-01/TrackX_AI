@@ -70,7 +70,23 @@ cd frontend
 npm run dev
 ```
 
-Open the Vite URL, normally <http://127.0.0.1:5173>. Recordings are **not included** in the repository. Place consented recordings in `sample-videos/`, named `camera_1.mp4` through `camera_4.mp4`, or change the names under **Playback settings**. Camera 1 maps to `camera_1.mp4`, independently of any camera name burned into the video.
+Open the Vite URL, normally <http://127.0.0.1:5173>. Recordings are **not included** in the repository. The default folder is `sample-videos/` and the default filenames are `camera_1.mp4` through `camera_4.mp4`. Change the names under **Recorded → Recording sources**. Input order determines camera IDs independently of any camera name burned into the video.
+
+### Four private CCTV recordings on Windows
+
+Keep sensitive files in an approved local folder outside the repository and cloud sync. Git ignore rules cannot prevent OneDrive uploads. Close any previous TrackX launcher and backend. In PowerShell at the project root, point the launcher at the existing folder containing your recordings, replacing the example path.
+
+```powershell
+$env:TRACKX_RECORDINGS_DIR = 'D:\CCTV\Exports'
+.\Start-TrackX.cmd --recorded
+```
+
+This setting applies to launches from this shell. The recorded option skips phone and streaming service startup. The files stay on disk and are decoded locally. No DVR connection is required.
+
+1. In **Recorded**, enter one filename per camera, including the extension, for example `entrance.DAV`. Use one channel per export. MP4 and compatible DHAV recordings can be mixed. Keep the same camera order as your calibration.
+2. Select **Start playback**. Check each feed and select a clearly visible person. A calibration is optional for video tracking. Use site-specific calibration for map positions.
+3. Check the same visible event across recordings before relying on alignment. Each file starts at relative time zero. Export overlapping clips with matching start times. TrackX retains presentation intervals and rejects missing or non-increasing timestamps.
+4. If a channel fails, check the camera number in the error. Try that file alone. If the recorder uses an encrypted or unsupported DAV variant, use its authorized local export tool to create a single-channel MP4. Renaming a file does not convert it. Keep originals, screenshots and diagnostic exports private.
 
 Start playback, pause at a clear person and click their box. To share the selected ID with another camera, visually verify the person and click that box; the match is marked as operator-confirmed. Clear the target to select someone else. The floor marker is estimated from the bottom of a detected box and may be absent where visibility or calibration is insufficient. The default preview samples one frame in five; full-frame processing is available in settings.
 

@@ -14,6 +14,7 @@ const cameraId = (number:number) => `CAM_${String(number).padStart(2,"0")}`;
 
 export function RunPlayback() {
   const [recordings, setFiles] = useState([1,2,3,4].map(i => `camera_${i}.mp4`));
+  const [recordingError, setRecordingError] = useState("");
   const [tracker, setTracker] = useState("botsort");
   const [device, setDevice] = useState("cuda:0");
   const [frameStride, setFrameStride] = useState(1);
@@ -79,9 +80,15 @@ export function RunPlayback() {
     await refresh();
     return data;
   };
-  const start = () => request("/api/playback/start", {files, tracker, device, timing, frame_stride:frameStride, start_time_s:startTime})
-    .then(() => setMessage("Click the person you want to follow."))
-    .catch(error => setMessage(error.message));
+  const start = async () => {
+    setRecordingError("");
+    try {
+      await request("/api/playback/start", {files, tracker, device, timing, frame_stride:frameStride, start_time_s:startTime});
+      setMessage("Click the person you want to follow.");
+    } catch (error) {
+      setRecordingError(error instanceof Error ? error.message : "Could not start playback.");
+    }
+  };
   const select = async (track: Track) => {
     if (selecting.current) return;
     if (!track.reference_available) {
@@ -201,6 +208,31 @@ export function RunPlayback() {
       </div>
     </div>
 
+    {!live && !active && <details className="settings-panel" open>
+      <summary><span>Recording sources · DAV / MP4</span><span className="settings-chevron" aria-hidden="true">&#8964;</span></summary>
+      <div className="settings-content">
+        <div className="settings-section">
+          <p id="recording-help">Enter one filename per camera, including the extension, in calibration order. TrackX reads files locally from the configured recordings folder (default <code>sample-videos</code>).</p>
+          <p>For sensitive footage, set <code>TRACKX_RECORDINGS_DIR</code> to a folder outside OneDrive and other synced locations before launching TrackX.</p>
+          <div className="source-grid" style={{gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,220px),1fr))"}}>
+            {recordings.map((file,index) => <label key={index}>Camera {index+1}
+              <input value={file} aria-describedby="recording-help" autoComplete="off" autoCapitalize="none" spellCheck={false}
+                placeholder={`camera_${index+1}.dav`} onChange={event => {
+                  const name = event.currentTarget.value;
+                  setRecordingError("");
+                  setFiles(old => old.map((v,i) => i===index ? name : v));
+                }} />
+            </label>)}
+          </div>
+        </div>
+        <div className="playback-controls">
+          <button className="button button-quiet" onClick={() => {setRecordingError(""); setFiles(old => [...old,`camera_${old.length+1}.mp4`]);}}>Add camera</button>
+          {recordings.length>1 && <button className="button button-quiet" onClick={() => {setRecordingError(""); setFiles(old => old.slice(0,-1));}}>Remove last camera</button>}
+        </div>
+      </div>
+    </details>}
+    {!live && !active && (recordingError || state?.error) &&
+      <div className="workspace-status" role="alert">{recordingError || state?.error}</div>}
     <div className="workspace-status">
       <div className="status-item"><span className={`status-indicator ${running ? "is-active" : ""}`} /><span>{state?.paused ? "Paused" : state?.state || "Waiting"}</span></div>
       {active && <span className="status-item">{trackerName(activeTracker)}</span>}
@@ -290,7 +322,7 @@ export function RunPlayback() {
         {Object.entries(state?.cameras || {}).map(([camera,view]) => <div key={camera}><strong>{cameraName(camera)}</strong>
             {state?.target.global_track_id && view?.shadow_match?.reason && <small className="reference-action">Matching: {view.shadow_match.reason}</small>}
             {view?.tracks.filter(t => t.reference_available && state?.target.memberships.some(m => m.camera_id===camera && m.local_track_id===t.local_track_id)).map(t => <button className="text-button reference-action" key={`ref-${t.observation_id}`} onClick={() => void addReference(t)}>+ Add verified reference</button>)}
-        </div>)}</details>{!live && <><div className="settings-section"><div><h4>Recording sources</h4><p>MP4 filenames in the sample-videos folder.</p></div><div className="source-grid">{files.map((file,index) => <label key={index}>Camera {index+1}<input value={file} onChange={event => setFiles(old => old.map((v,i) => i===index ? event.target.value : v))} /></label>)}</div><div className="playback-controls"><button className="button button-quiet" onClick={() => setFiles(old => [...old,`camera_${old.length+1}.mp4`])}>Add camera</button>{files.length>1 && <button className="button button-quiet" onClick={() => setFiles(old => old.slice(0,-1))}>Remove last camera</button>}</div></div>
+        </div>)}</details>{!live && <>
         <p role="status">{active ? "In use: " + trackerName(activeTracker) + ". Stop playback to change tracker or device. Resume keeps the same tracker." : "Next playback: " + trackerName(tracker) + ". Choose a tracker before starting."}</p>
         <div className="settings-section settings-inline"><label>Tracker<select disabled={active} value={activeTracker} onChange={e => setTracker(e.target.value)}><option value="botsort">BoT-SORT</option><option value="deepocsort">Deep OC-SORT</option><option value="bytetrack">ByteTrack</option></select></label><label>Device<select disabled={active} value={active && state?.device ? state.device : device} onChange={e => setDevice(e.target.value)}><option value="cpu">CPU</option><option value="cuda:0">NVIDIA GPU</option></select></label><label>Frame sampling (whole video)<select value={frameStride} onChange={e => setFrameStride(Number(e.target.value))}><option value={1}>Every frame</option><option value={5}>Preview: 1 in 5 frames</option><option value={10}>Faster: 1 in 10 frames</option></select></label><label>Start at (seconds)<input type="number" min="0" step="0.5" value={startTime} onChange={e => setStartTime(Number(e.target.value))} /></label><label className="file-control">Measured timing JSON<input type="file" accept=".json,application/json" onChange={e => { const file=e.target.files?.[0]; if (file) void file.text().then(text => { setTiming(JSON.parse(text)); setMessage("Timing loaded; alignment is still subject to verification."); }).catch(() => setMessage("Could not read timing JSON.")); }} /></label></div>
         </>}

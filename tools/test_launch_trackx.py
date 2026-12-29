@@ -35,6 +35,18 @@ class LauncherTests(TestCase):
         launcher.main()
         self.assertEqual([c.args[-1] for c in self.launch.call_args_list], ["backend","dashboard"])
 
+    def test_private_recording_folder_only_given_to_backend(self):
+        folder = str(Path(__file__).resolve().parent)
+        with patch.dict(launcher.os.environ, {"TRACKX_RECORDINGS_DIR":folder}), \
+             patch.object(launcher.sys, "argv", ["launcher", "--recorded"]):
+            launcher.main()
+            self.config.assert_not_called()
+            self.assertEqual([call.args[2].get("TRACKX_RECORDINGS_DIR")
+                              for call in self.launch.call_args_list], [folder, None])
+            self.existing.return_value = True
+            with self.assertRaisesRegex(RuntimeError, "Stop the existing"):
+                launcher.main()
+
     def test_reuse(self):
         self.existing.return_value = True
         launcher.main()

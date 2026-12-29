@@ -9,6 +9,7 @@ dist/
 .vite/
 
 # Local video assets
+*.[dD][aA][vV]
 sample-videos/annotated_*.mp4
 sample-videos/tracked_*.mp4
 sample-videos/walking_compare_*.mp4

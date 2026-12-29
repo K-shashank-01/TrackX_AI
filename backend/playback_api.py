@@ -1,4 +1,5 @@
-"""Run-scoped recording controls; recordings are read from sample-videos only."""
+"""Run-scoped recording controls restricted to one operator-configured folder."""
+import os
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -7,7 +8,7 @@ from backend.playback import PlaybackController
 
 router=APIRouter(prefix='/api/playback',tags=['multi-camera playback'])
 playback=PlaybackController(target_manager)
-VIDEO_DIR=Path(__file__).resolve().parent.parent/'sample-videos'
+VIDEO_DIR=Path(os.getenv('TRACKX_RECORDINGS_DIR') or Path(__file__).resolve().parent.parent/'sample-videos')
 
 
 class Timing(BaseModel):
@@ -39,10 +40,16 @@ def start(data: StartPlayback):
     if not data.files or len(set(data.files))!=len(data.files):
         raise HTTPException(422,'At least one distinct recording per camera is required')
     paths={}
+    root=VIDEO_DIR.resolve()
     for index,name in enumerate(data.files,1):
-        if Path(name).name!=name or not name.lower().endswith('.mp4'):
-            raise HTTPException(422,'Use MP4 filenames in sample-videos')
-        paths[f'CAM_{index:02d}']=VIDEO_DIR/name
+        camera=f'CAM_{index:02d}'
+        if (Path(name).name!=name or any(c in name for c in '/\\:\x00')
+                or Path(name).suffix.lower() not in ('.mp4','.dav')):
+            raise HTTPException(422,f'{camera}: enter an MP4 or DAV filename without a folder path')
+        path=root/name
+        if path.is_symlink() or path.resolve().parent!=root or not path.is_file():
+            raise HTTPException(422,f'{camera}: recording not found in the configured folder')
+        paths[camera]=path
     try:
         run_id=playback.start(paths,data.tracker,data.device,
                               {key:value.model_dump() for key,value in data.timing.items()} if data.timing else None,

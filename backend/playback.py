@@ -52,23 +52,41 @@ def unscored_excluded(items, scored_ids, project, origin, elapsed, uncertainty):
     return True
 
 
+class RecordingError(ValueError):
+    """An operator-facing decoder failure without local paths."""
+
+
 def video_frames(path):
-    """Yield frames using actual presentation timestamps, never inferred FPS."""
+    """Read a single local channel, preserving its presentation intervals."""
     import av
-    with av.open(str(path)) as container:
-        stream=container.streams.video[0]
-        first=None
-        previous=None
-        for index,frame in enumerate(container.decode(stream)):
-            if frame.pts is None or frame.time_base is None:
-                raise ValueError(f'{path}: frame is missing a presentation timestamp')
-            seconds=float(frame.pts*frame.time_base)
-            if first is None: first=seconds
-            seconds-=first
-            if previous is not None and seconds<=previous:
-                raise ValueError(f'{path}: non-increasing presentation timestamp')
-            previous=seconds
-            yield index,seconds,frame.to_ndarray(format='bgr24')
+    dav=Path(path).suffix.lower()=='.dav'
+    if dav and 'dhav' not in av.formats_available:
+        raise RecordingError('This PyAV installation lacks the DHAV reader.')
+    try:
+        with av.open(str(path), format='dhav' if dav else 'mov') as container:
+            if not container.streams.video:
+                raise RecordingError('No video stream found. Export a single playable camera channel.')
+            if dav and len(container.streams.video)!=1:
+                raise RecordingError('Export one DAV file per camera channel.')
+            stream=container.streams.video[0]
+            first=previous=None
+            for index,frame in enumerate(container.decode(stream)):
+                if frame.pts is None or frame.time_base is None:
+                    raise RecordingError('Missing presentation timestamp. Re-export the recording.')
+                # DAV timestamps can be epoch-sized. Subtract before rounding to float.
+                stamp=frame.pts*frame.time_base
+                if first is None: first=stamp
+                seconds=float(stamp-first)
+                if previous is not None and seconds<=previous:
+                    raise RecordingError('Non-increasing presentation timestamp. Re-export the recording.')
+                previous=seconds
+                yield index,seconds,frame.to_ndarray(format='bgr24')
+            if first is None:
+                raise RecordingError('No decodable frames. Check the recording or re-export as MP4.')
+    except (av.error.FFmpegError, OSError) as exc:
+        kind='DAV' if dav else 'MP4'
+        raise RecordingError(f'Cannot decode {kind}. Check for damage, encryption or an unsupported '
+                             'format. Try a single-channel MP4 export from the recorder.') from exc
 
 
 class PlaybackController:
@@ -234,11 +252,17 @@ class PlaybackController:
             last_ground={}
             last_search={}
             streams={camera:uuid4().hex for camera in paths}
+            def recording(camera, path):
+                try:
+                    yield from self.frame_factory(path)
+                except RecordingError as exc:
+                    raise RecordingError(f'{camera}: {exc}') from exc
+
             def sampled(camera, path):
                 # Recorded frame retrieval includes file I/O and conversion.
                 # Stride and seek exclusions are deliberate, not stream drops.
                 started=time.perf_counter()
-                for item in self.frame_factory(path):
+                for item in recording(camera,path):
                     self.metrics.input(camera, (time.perf_counter()-started)*1000)
                     if item[0]%frame_stride==0 and item[1]>=start_time_s:
                         yield item

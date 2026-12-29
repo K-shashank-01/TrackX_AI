@@ -121,6 +121,11 @@ def main():
     parser.add_argument("--recorded", action="store_true", help="Do not launch live services")
     args = parser.parse_args()
     backend = existing(8000, "/api/playback", "run_id")
+    recordings = os.getenv("TRACKX_RECORDINGS_DIR")
+    if recordings and backend:
+        raise RuntimeError("Stop the existing TrackX backend before selecting a recordings folder.")
+    if recordings and not (Path(recordings).is_absolute() and Path(recordings).is_dir()):
+        raise RuntimeError("TRACKX_RECORDINGS_DIR must be an existing absolute folder path.")
     frontend = existing(5173, "/", None)
     node = shutil.which("node.exe")
     if not frontend and (not node or not VITE.is_file()):
@@ -148,6 +153,8 @@ def main():
             print("Launcher checks complete. No services started.")
             return
         if not backend:
+            if recordings:
+                settings["TRACKX_RECORDINGS_DIR"] = recordings
             command = [sys.executable, "-m", "uvicorn", "backend.main:app", "--host", LOCAL, "--port", "8000"]
             children.append(launch(stack, command, dict(env, **settings, BOXMOT_REID_ORT_BUCKETS="1,2,4"),
                                    ROOT, lambda: ready(8000, "/api/playback", "run_id"), "backend"))
