@@ -28,7 +28,7 @@ Based on `arch (1).md`. Status records implementation and synthetic tests; it is
 ## Phase 3: selected target
 
 - [x] Run-scoped in-memory target manager, session-scoped global ID, selection by observation and frame/time, deduplication, stale-frame rejection, local membership and clear/reset.
-- [x] Immutable original reference values; manually verified samples up to ten; automatic gallery updates disabled. A minimum of five references is required before cross-camera candidate evaluation.
+- [x] Immutable original reference values; manually verified samples up to ten, including each match the operator confirms; automatic matches never update the gallery. A minimum of five references is required before cross-camera candidate evaluation.
 - [x] The five-camera dashboard selects a clear detected person in any view and displays backend-owned selected ID. Synthetic API tests exercise selection and reset.
 - [x] Conflicting sampled appearance can invalidate the current local membership.
 - [ ] Measure gallery diversity, crop quality, selection latency, local-ID recovery and wrong-target rejection with labelled consented clips.

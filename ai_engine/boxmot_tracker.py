@@ -10,7 +10,8 @@ from ai_engine.local_tracker import Track
 
 
 class BoxMOTTracker:
-    def __init__(self, camera_id, tracker_type='botsort', reid_model=None, device='cpu', tracker_factory=None):
+    def __init__(self, camera_id, tracker_type='botsort', reid_model=None, device='cpu', tracker_factory=None,
+                 max_lost_updates=None):
         if not camera_id or tracker_type not in ('botsort','deepocsort'):
             raise ValueError('camera ID and supported tracker type are required')
         self.camera_id=camera_id
@@ -24,7 +25,14 @@ class BoxMOTTracker:
                 if device.startswith('cuda'):
                     os.environ.setdefault('BOXMOT_REID_ORT_BUCKETS','1,2,4')
             config=ReIDConfig(model=str(reid_model),device=device,allow_download=False)
-            tracker_factory=lambda: create_tracker(tracker_type,backend='python',use_embeddings=True,reid=config)
+            # BoxMOT's defaults start a track only above ~.62 confidence, which hides
+            # most people found by the lightweight YOLO11n detector. These match
+            # config/botsort_reid.yaml.
+            options=({'track_high_thresh':.25,'new_track_thresh':.25} if tracker_type=='botsort'
+                     else {'det_thresh':.3})
+            if max_lost_updates is not None:
+                options['max_lost_frames' if tracker_type=='botsort' else 'max_age']=int(max_lost_updates)
+            tracker_factory=lambda: create_tracker(tracker_type,backend='python',use_embeddings=True,reid=config,**options)
         self._factory=tracker_factory
         self.reset()
 
@@ -51,7 +59,7 @@ class BoxMOTLocalTracker:
     """LocalTracker-compatible detector+tracker; each instance owns tracker state."""
     def __init__(self, camera_id, model_path='yolo11n.pt', tracker_type='botsort',
                  reid_model='ai_engine/models/osnet_ain_x1_0_msmt17.onnx',
-                 confidence_threshold=.1, device='cpu', detector=None):
+                 confidence_threshold=.1, device='cpu', detector=None, max_lost_updates=None):
         if not 0 <= confidence_threshold <= 1:
             raise ValueError('confidence threshold must be between zero and one')
         if detector is None:
@@ -61,7 +69,7 @@ class BoxMOTLocalTracker:
         self.camera_id=camera_id
         self.device=device
         self.confidence_threshold=confidence_threshold
-        self.adapter=BoxMOTTracker(camera_id,tracker_type,reid_model,device)
+        self.adapter=BoxMOTTracker(camera_id,tracker_type,reid_model,device,max_lost_updates=max_lost_updates)
         self.frame_id=0
 
     def reset(self):

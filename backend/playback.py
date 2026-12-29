@@ -18,7 +18,31 @@ from backend.identity.return_search import ReturnSearch, torso_colour
 # not a guarantee that a returning local ID still belongs to the same person.
 LOCAL_TRACK_GRACE_S=.4
 REID_SAMPLE_INTERVAL=5
+REID_SAMPLE_PERIOD_S=.2 # Low-FPS recordings must not wait for five frames.
+# After a gap, how long to wait for a clear crop before giving up on the track.
+RETURN_CHECK_LIMIT_S=1.0
 POSSIBLE_MATCH_OBSERVATIONS=3
+# Box-bottom foot error, matching the allowance in MotionGate.
+FOOT_JITTER_M=.5
+# Trackers count lost time in updates, so the limit is scaled by the frame rate.
+TRACK_MEMORY_S=5.0
+
+
+def resolve_device(device):
+    """'auto' uses the GPU only when both PyTorch and ONNX Runtime can use it."""
+    if device!='auto': return device
+    import onnxruntime
+    import torch
+    usable=torch.cuda.is_available() and 'CUDAExecutionProvider' in onnxruntime.get_available_providers()
+    return 'cuda:0' if usable else 'cpu'
+
+
+def lost_track_updates(path,frame_stride):
+    """Tracker updates spanning TRACK_MEMORY_S; never below BoxMOT's default of 40."""
+    import av
+    with av.open(str(path)) as container:
+        rate=container.streams.video[0].average_rate
+    return max(40,round(TRACK_MEMORY_S*float(rate or 30)/frame_stride))
 
 
 def foot_point_is_usable(box, other_boxes, frame_size):
@@ -39,7 +63,7 @@ def foot_point_is_usable(box, other_boxes, frame_size):
 def unscored_excluded(items, scored_ids, project, origin, elapsed, uncertainty):
     """Only exclude an unscored bystander if their feet prove they are out of reach."""
     from backend.identity.gating import reachable
-    if origin is None or not 0 < elapsed <= 3:
+    if origin is None or not 0 <= elapsed <= 3:
         return False
     for item in items:
         if item['local_track_id'] in scored_ids:
@@ -63,7 +87,8 @@ def video_frames(path):
             if first is None: first=seconds
             seconds-=first
             if previous is not None and seconds<=previous:
-                raise ValueError(f'{path}: non-increasing presentation timestamp')
+                # One damaged timestamp must not stop every camera.
+                continue
             previous=seconds
             yield index,seconds,frame.to_ndarray(format='bgr24')
 
@@ -159,6 +184,8 @@ class PlaybackController:
             from ai_engine.embedding_quality import evaluate_embedding_quality
             import torch
             torch.set_num_threads(4)
+            device=resolve_device(device)
+            with self.lock: self.device=device
             if device.startswith('cuda') and not torch.cuda.is_available():
                 raise ValueError('CUDA was requested but PyTorch cannot access an NVIDIA GPU')
             extractor=self.extractor_factory() if self.extractor_factory else AppearanceExtractor(device='cuda' if device.startswith('cuda') else 'cpu')
@@ -170,12 +197,15 @@ class PlaybackController:
                 from ultralytics import YOLO
                 from ai_engine.boxmot_tracker import BoxMOTLocalTracker
                 shared_detector=YOLO('yolo11n.pt')
-                trackers={camera:BoxMOTLocalTracker(camera,tracker_type=tracker_name,device=device,detector=shared_detector) for camera in paths}
+                trackers={camera:BoxMOTLocalTracker(camera,tracker_type=tracker_name,device=device,detector=shared_detector,
+                                                    max_lost_updates=lost_track_updates(paths[camera],frame_stride)) for camera in paths}
             batch_cuda = not self.tracker_factory and tracker_name!='bytetrack' and device.startswith('cuda')
             pending = {}
             association_target=None
             return_search=ReturnSearch()
             last_ground={}
+            last_sampled={}
+            unchecked_return={}
             streams={camera:uuid4().hex for camera in paths}
             def sampled(path):
                 for item in self.frame_factory(path):
@@ -209,6 +239,12 @@ class PlaybackController:
                     heapq.heappush(queue,(stamp,camera,index,frame,video_time)); continue
                 processing_started=time.monotonic()
                 tracker=trackers[camera]
+                # Count from the last sample: frame strides such as 7 rarely land
+                # on multiples of the interval, which starved matching.
+                previous_sample=last_sampled.get(camera)
+                sample_due=(previous_sample is None or index-previous_sample[0]>=REID_SAMPLE_INTERVAL
+                            or stamp-previous_sample[1]>=REID_SAMPLE_PERIOD_S)
+                if sample_due: last_sampled[camera]=(index,stamp)
                 if batch_cuda:
                     # Only batch detection. Keep per-camera updates in original PTS order.
                     key=(camera,index)
@@ -230,13 +266,20 @@ class PlaybackController:
                 if association_target!=self.target.global_id:
                     self.associator.reset()
                     last_ground.clear()
+                    unchecked_return.clear()
                     association_target=self.target.global_id
                     return_search=ReturnSearch()
-                returning=membership and last and not any(
+                visible=bool(membership) and any(t.local_track_id==membership[3] for t in tracks)
+                missed_previous=membership and last and not any(
                     t['local_track_id']==membership[3] for t in self.cameras.get(camera,{}).get('tracks',[]))
                 if membership and last and stamp-last.source_time_s>LOCAL_TRACK_GRACE_S and (
-                        not any(t.local_track_id==membership[3] for t in tracks) or returning):
+                        not visible or missed_previous):
                     self.target.invalidate_camera(camera)
+                if not membership: unchecked_return.pop(camera,None)
+                elif missed_previous and visible: unchecked_return[camera]=(membership,stamp)
+                # Keep checking a track that reappeared until one clear crop proves
+                # it is still the same person, rather than failing on one bad frame.
+                returning=unchecked_return.get(camera,(None,))[0]==membership and bool(membership)
                 boxes=[tr.bbox_xyxy for tr in tracks]
                 items=[]; candidates=[]; candidate_ids={}; colours={}
                 selected=self.target.selected_evidence
@@ -251,10 +294,11 @@ class PlaybackController:
                         continue
                     feet_usable=foot_point_is_usable(track.bbox_xyxy,boxes[:n]+boxes[n+1:],(w,h))
                     colour=None
-                    if selected is None or (searching_here and index%REID_SAMPLE_INTERVAL==0):
+                    if selected is None or (searching_here and sample_due):
                         colour=torso_colour(frame,clipped)
                         colours[track.local_track_id]=colour
                     feature=None; quality=0.0; reference_reason=None; deferred=None
+                    check_return=returning and track.local_track_id==membership[3]
                     try:
                         result=evaluate_embedding_quality(frame,track.bbox_xyxy,track.confidence,
                                                           boxes[:n]+boxes[n+1:])
@@ -263,21 +307,27 @@ class PlaybackController:
                         if not result.accepted:
                             reference_reason=', '.join(result.reasons)
                         elif not self.extractor_factory and (self.target.global_id is None or
-                                (index%REID_SAMPLE_INTERVAL and not returning)):
+                                (not sample_due and not check_return)):
                             crop=crop_from_bbox(frame,track.bbox_xyxy)
                             if crop is not None: deferred=(crop.copy(),extractor)
                             else: reference_reason='invalid person crop'
-                        elif returning or self.target.global_id is None or index%REID_SAMPLE_INTERVAL==0:
+                        elif check_return or self.target.global_id is None or sample_due:
                             feature=extractor.extract(crop_from_bbox(frame,track.bbox_xyxy))
                             if feature is None: reference_reason='appearance extraction failed'
                     except (ValueError,cv2.error):
                         reference_reason='invalid person crop'
-                    if returning and track.local_track_id==membership[3]:
-                        from backend.identity.scoring import appearance_score
+                    if check_return:
+                        from backend.identity.scoring import MATCH_THRESHOLD
                         with self.target.lock:
-                            score=appearance_score(self.target.original_references,feature)
-                            if self.target.members.get(camera)==membership and (score is None or score<.80):
-                                self.target.invalidate_camera(camera)
+                            score=self.target.continuity_score(camera,feature)
+                            if score is None:
+                                if stamp-unchecked_return[camera][1]>=RETURN_CHECK_LIMIT_S:
+                                    unchecked_return.pop(camera)
+                                    if self.target.members.get(camera)==membership: self.target.invalidate_camera(camera)
+                            else:
+                                unchecked_return.pop(camera)
+                                if score<MATCH_THRESHOLD and self.target.members.get(camera)==membership:
+                                    self.target.invalidate_camera(camera)
                     obs_id=f'{self.run_id}:{camera}:{streams[camera]}:{index}:{track.local_track_id}'
                     e=Evidence(obs_id,self.run_id,streams[camera],camera,track.local_track_id,0,index,
                                stamp,clipped,feature,quality,feet_usable,colour)
@@ -319,38 +369,41 @@ class PlaybackController:
                         confirmed[camera]=prior_ground
                     same_ready=(not self.time_verified and same_camera is not None and
                                 camera not in active and statuses.get(camera)=='validated by supplied points')
-                    covered=len(candidates)==len(tracks)
-                    if not covered and same_camera and len(items)==len(tracks) and statuses.get(camera)=='validated by supplied points':
-                        prior=confirmed[camera]
-                        size=(frame.shape[1],frame.shape[0])
-                        origin=registry.project(camera,prior.bbox,size,prior.feet_visible is True)
-                        covered=unscored_excluded(items,{c.key[3] for c in candidates},
-                            lambda box: registry.project(camera,box,size,True),origin,
-                            stamp-prior.source_time_s,2*registry.error_m[camera]['p95'])
-                    ready=(covered and
-                           statuses.get(camera)=='validated by supplied points' and
+                    ready=(statuses.get(camera)=='validated by supplied points' and
                            (self.time_verified or same_ready))
                     known=[]; joint_missing=False
                     if ready:
                         for other,prior in confirmed.items():
                             if (not self.time_verified and other!=camera) or statuses.get(other)!='validated by supplied points': continue
                             view=self.cameras.get(other)
-                            if view is None:
+                            if view is None and other!=camera:
                                 if other in active and abs(stamp-prior.source_time_s)<=.05: joint_missing=True
                                 continue
-                            pos=registry.project(other,prior.bbox,(view['width'],view['height']),prior.feet_visible is True)
+                            size=(view['width'],view['height']) if view else (frame.shape[1],frame.shape[0])
+                            pos=registry.project(other,prior.bbox,size,prior.feet_visible is True)
                             if pos is not None: known.append((prior.source_time_s,other,pos))
                             elif other in active and abs(stamp-prior.source_time_s)<=.05: joint_missing=True
                     latest=max(known,default=None,key=lambda entry:entry[0])
                     skew=self.max_skew_s if self.time_verified else 0.0
-                    epsilon=(registry.error_m[camera]['p95']+registry.error_m[latest[1]]['p95']+
-                             2.5*skew) if ready and latest else None
+                    def position_error(other):
+                        # Calibration error alone ignores imprecise box bottoms.
+                        return (registry.error_m[camera]['p95']+registry.error_m[other]['p95']+
+                                FOOT_JITTER_M+2.5*skew)
+                    epsilon=position_error(latest[1]) if latest else None
+                    if ready and len(candidates)!=len(tracks):
+                        # People without a clear crop block confirmation unless
+                        # their feet show they cannot be the selected person.
+                        ready=bool(latest and len(items)==len(tracks) and unscored_excluded(
+                            items,{c.key[3] for c in candidates},
+                            lambda box: registry.project(camera,box,(frame.shape[1],frame.shape[0]),True),
+                            latest[2],stamp-latest[0],epsilon))
+                    if not ready: known=[]; joint_missing=False; latest=None; epsilon=None
                     shadow=self.associator.evaluate(camera,candidates,refs,
                         latest[2] if latest else None,latest[0] if latest else None,epsilon,
                         timing_verified=ready,calibration_verified=ready,
                         local_return=bool(ready and latest and latest[1]==camera and
                                           same_camera.member[:3]==candidates[0].key[:3]))
-                    if searching_here and association_target and index%REID_SAMPLE_INTERVAL==0:
+                    if searching_here and association_target and sample_due:
                         suggestion=return_search.evaluate(selected,candidates,colours,stamp,
                             latest[2] if latest else None,latest[0] if latest else None,epsilon)
                         if suggestion and (shadow['status']=='unresolved' or
@@ -362,8 +415,7 @@ class PlaybackController:
                     if shadow.get('status')=='eligible':
                         chosen=next(c for c in candidates if c.key==shadow['key'])
                         joint=not joint_missing and all(reachable(pos,chosen.position_m,stamp-time_s,
-                                  registry.error_m[camera]['p95']+registry.error_m[other]['p95']+
-                                  2.5*skew) is True
+                                                                    position_error(other)) is True
                                   for time_s,other,pos in known if other in active and abs(stamp-time_s)<=.05)
                         if joint:
                             with self.target.lock:
@@ -379,7 +431,7 @@ class PlaybackController:
                         for item in items:
                             if item['local_track_id']==shadow['key'][3]:
                                 item['candidate_score']=shadow['score']
-                elif self.target.global_id and camera not in self.target.members and index%REID_SAMPLE_INTERVAL!=0:
+                elif self.target.global_id and camera not in self.target.members and not sample_due:
                     # Preserve a recent tentative match between sampled frames,
                     # only while that exact local track remains visible.
                     previous=self.cameras.get(camera) or {}

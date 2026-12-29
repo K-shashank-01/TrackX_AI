@@ -2,7 +2,8 @@
 from dataclasses import dataclass
 from math import isfinite
 from .gating import reachable
-from .scoring import appearance_score, select_candidate
+from .scoring import (CONFIRM_THRESHOLD, MATCH_THRESHOLD, RETURN_THRESHOLD,
+                      appearance_score, select_candidate)
 
 
 @dataclass(frozen=True)
@@ -15,9 +16,9 @@ class Candidate:
 
 
 class CandidateAssociator:
-    def __init__(self, high=.80, margin=.08, observations=3):
-        if not 0<=high<=1 or margin<0 or observations<1: raise ValueError('invalid thresholds')
-        self.high=high; self.margin=margin; self.observations=observations
+    def __init__(self, high=MATCH_THRESHOLD, margin=.08, observations=3, confirm=CONFIRM_THRESHOLD):
+        if not 0<=high<=confirm<=1 or margin<0 or observations<1: raise ValueError('invalid thresholds')
+        self.high=high; self.confirm=confirm; self.margin=margin; self.observations=observations
         self.previous={}
 
     def reset(self): self.previous.clear()
@@ -55,15 +56,16 @@ class CandidateAssociator:
         count=previous[1]+1 if consecutive else 1
         # A brief same-stream return can use its own clock. Never use this
         # shortcut across cameras or count ambiguous / unprojectable samples.
-        strong=(local_return and spatially_valid[key] and score>=.90
+        strong=(local_return and spatially_valid[key] and score>=RETURN_THRESHOLD
                 and 0<time_s-last_time_s<=3 and (gap is None or gap>=.12))
         streak=(previous[3]+1 if consecutive else 1) if strong else 0
         self.previous[camera_id]=(key,count,time_s,streak)
         if streak>=self.observations:
             return {'status':'eligible','key':key,'score':score,'observations':count,
                     'local_return':True,'confirmed':False,'reason':'checking same-camera return'}
-        can_confirm=(len(references)>=5 and timing_verified and calibration_verified and spatially_valid[key] and count>=self.observations)
+        can_confirm=(score>=self.confirm and len(references)>=5 and timing_verified and calibration_verified and spatially_valid[key] and count>=self.observations)
         reasons=[]
+        if score<self.confirm: reasons.append(f'similarity {score:.3f} below {self.confirm:.2f} needed for confirmation')
         if len(references)<5: reasons.append('at least five verified references required for confirmation')
         if not timing_verified: reasons.append('camera timing not verified')
         if not calibration_verified or not spatially_valid[key]: reasons.append('validated position evidence unavailable')

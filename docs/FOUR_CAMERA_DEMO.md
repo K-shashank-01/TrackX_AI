@@ -17,7 +17,7 @@ cd frontend
 npm run dev
 ```
 
-Open the Vite address. In **Playback & calibration settings**, the four filenames are filled in. CPU preview processes one in five frames by default; choose every frame for a more complete run or one in ten for a faster but less reliable preview. The **Start at** setting begins a fresh run from a chosen video-relative time; it resets tracker and target state. A useful crossing is around 20 seconds.
+Open the Vite address. In **Playback & calibration settings**, the four filenames are filled in. Every frame is processed by default; on a CPU, choose one in five, or one in ten for a faster but less reliable preview. The **Start at** setting begins a fresh run from a chosen video-relative time; it resets tracker and target state. A useful crossing is around 20 seconds.
 
 Click **Start playback**. Pause and click a clear person box to select them. To link another camera's box, click that box only after visually checking that it shows the same person: it is an **operator-confirmed** link, not an automatic identification. Resume to continue. Add verified reference samples for the selected person using the button beneath the camera when a suitable sample is available. Clear target starts a new selection.
 
