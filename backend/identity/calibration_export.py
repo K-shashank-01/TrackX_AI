@@ -46,7 +46,7 @@ def import_export(data):
         raise ValueError('valid pixels_per_meter and pixel_origin_m are required')
     cameras=data.get('cameras')
     if not isinstance(cameras,list): raise ValueError('cameras must be a list')
-    calibrations={}; statuses={}
+    calibrations={}; statuses={}; mismatches=[]
     for camera in cameras:
         if not isinstance(camera,dict): raise ValueError('expected a camera object')
         name=normalize_camera_id(camera.get('id',''))
@@ -75,10 +75,17 @@ def import_export(data):
                                 tuple(frame_size),tuple(map(tuple,polygon.tolist())),1.0,False)
         projected=cv2.perspectiveTransform(source.reshape(-1,1,2).astype(np.float64),
                                            np.asarray(matrix,dtype=np.float64)).reshape(-1,2)
-        if not np.isfinite(projected).all() or np.max(np.linalg.norm(projected-target,axis=1))>.5:
-            raise ValueError(f'{name}: matrix does not agree with provided points within 0.5 m')
+        if not np.isfinite(projected).all():
+            raise ValueError(f'{name}: invalid projection. Recalculate the camera matrix.')
+        errors=np.linalg.norm(projected-target,axis=1)
+        failed=np.flatnonzero(errors>.5)
+        if len(failed):
+            pairs=', '.join(f'#{i+1} ({errors[i]:.4f} m)' for i in failed)
+            mismatches.append(f'{name}: {pairs}')
         calibrations[name]=calibration
         statuses[name]='unverified: independent validation required'
+    if mismatches:
+        raise ValueError('Fit pairs over 0.5 m. Check the landmarks and recalculate.\n'+'\n'.join(mismatches))
     return ImportedFloor(tuple(map(tuple,floor.tolist())),ppm,tuple(origin.tolist()),calibrations,statuses)
 
 

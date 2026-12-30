@@ -127,6 +127,48 @@ class CalibrationRegistry:
             if calibration is None: return None
             return calibration.project(bbox,size,feet_visible)
 
+    def projection_reason(self, camera_id, bbox, size, feet_visible) -> str | None:
+        """Explain a rejected observation without changing projection or validation."""
+        with self.lock:
+            prefix = f'{camera_id}: '
+            if self.floor is None:
+                return prefix + 'Import a floor calibration JSON to show locations.'
+            calibration = self.floor.calibrations.get(camera_id)
+            if calibration is None:
+                return prefix + 'Add this camera to the calibration and check the camera order.'
+            if not calibration.validated:
+                if self.floor.statuses.get(camera_id) == 'revalidate after reconnect':
+                    return prefix + 'Camera reconnected. Revalidate the current camera view.'
+                _, error = self.validation_checks.get(camera_id, (0, None))
+                if error is not None:
+                    return prefix + f'Validation error {error:.3f} m. Recheck the independent landmarks.'
+                return prefix + 'Validate with at least two independent points inside coverage.'
+            if calibration.map_meters_per_unit is None:
+                return prefix + 'Set the floor scale in metres and reimport the calibration.'
+            try:
+                # Match the provisional marker check. If even a visible foot cannot
+                # project, clearing the occlusion alone will not restore the marker.
+                point = calibration.project(bbox, size, True)
+            except (TypeError, ValueError, OverflowError, cv2.error):
+                return prefix + 'Invalid frame size or detection box. Wait for a new detection.'
+            if point is not None:
+                if not feet_visible:
+                    return prefix + 'Feet obscured or clipped. Wait for a full-body view.'
+                return None
+            width, height = calibration.source_size
+            x = (bbox[0]+bbox[2])/2 * width/size[0]
+            y = bbox[3] * height/size[1]
+            polygon = np.asarray(calibration.ground_polygon, dtype=np.float32)
+            if cv2.pointPolygonTest(polygon, (x, y), False) < 0:
+                if np.any(polygon < 0) or np.any(polygon > [width, height]):
+                    action = 'Redraw the coverage polygon inside the camera frame.'
+                elif abs(size[0]*height/(size[1]*width)-1) > .01:
+                    action = 'Frame aspect ratio changed. Calibrate the current view.'
+                else:
+                    action = 'Check camera order and the measured floor area.'
+                return prefix + f'Foot point ({x:.0f}, {y:.0f}) px outside calibrated coverage. {action}'
+            return prefix + 'Projection undefined at the foot point. Recalculate the camera matrix.'
+
 
 registry=CalibrationRegistry()
 root=Path(__file__).resolve().parents[2]

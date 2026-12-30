@@ -23,7 +23,11 @@ class CalibrationExportTests(unittest.TestCase):
         result=import_export(data)
         self.assertFalse(result.calibrations['CAM_01'].validated)
         c['H_image_to_meters'][0][2]=10
-        with self.assertRaises(ValueError): import_export(data)
+        data['cameras'][1]={**c,'id':'cam2'}
+        with self.assertRaisesRegex(ValueError, r'CAM_01: #1 \(10\.0000 m\)') as caught:
+            import_export(data)
+        self.assertIn('CAM_02: #1', str(caught.exception))
+        self.assertIn('#4 (10.0000 m)', str(caught.exception))
 
     def test_reject_collinear_points(self):
         data=export(); c=data['cameras'][0]

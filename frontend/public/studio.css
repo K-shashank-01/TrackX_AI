@@ -23,7 +23,7 @@ button:hover { background: #364630; }
 #editor, .grid > div, .grid h2, pre, #dimensions, #status {
   background-color: var(--bg); border-color: var(--line); color: var(--sage);
 }
-canvas { background-color: #111913; background-image: radial-gradient(#38473a .8px, transparent .8px); }
+canvas { background-color: #111913; }
 #capture { color: var(--sage); }
 #capture-note { display: block; margin: 6px; color: var(--accent); }
 label, input, select { max-width: 100%; }

@@ -25,7 +25,8 @@ def fake_frames(path):
 
 def many_frames(path):
     frame=np.random.default_rng(42).integers(0,256,(200,160,3),dtype=np.uint8)
-    for i in range(36): yield i,i/100,frame
+    # Model a 20 FPS recording long enough for five time-spaced reference checks.
+    for i in range(40): yield i,i/20,frame
 
 
 class DiverseExtractor:
@@ -48,6 +49,43 @@ class AutoVerifiedTarget(TargetManager):
 
 
 class PlaybackPipelineTests(unittest.TestCase):
+    def test_one_miss_at_two_updates_per_second_rechecks_identity(self):
+        class Occlusion(FakeTracker):
+            count=0
+
+            def track(self, frame):
+                self.count+=1
+                return [] if self.count==2 else super().track(frame)
+
+        def frames(path):
+            image=next(fake_frames(path))[2]
+            for i in range(21):
+                yield i,i/20,image
+
+        class SelectFirst(TargetManager):
+            def record(self, evidence):
+                super().record(evidence)
+                if self.global_id is None:
+                    self.select(evidence.observation_id,evidence.frame_id,evidence.source_time_s)
+
+        class Appearance:
+            def __init__(self,match):
+                self.match=match
+                self.calls=0
+
+            def extract(self,crop):
+                self.calls+=1
+                return ([1.,0.] if self.calls==1 or self.match else [0.,1.])+[0.]*510
+
+        for match in (True,False):
+            extractor=Appearance(match)
+            engine=PlaybackController(SelectFirst(),lambda *args:Occlusion(),lambda:extractor,frames)
+            engine.start({'CAM_01':__file__}, frame_stride=10)
+            engine.thread.join(10)
+            self.assertEqual(engine.state,'finished',engine.error)
+            self.assertEqual(extractor.calls,2)
+            self.assertEqual('CAM_01' in engine.target.members,match)
+
     def test_rejects_five_camera_names_for_one_file(self):
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/'single.mp4'; path.touch()

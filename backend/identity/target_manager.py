@@ -80,8 +80,9 @@ class TargetManager:
             pending=self.pending_crops.get(observation_id)
         if e is None or e.embedding is not None or pending is None:
             return
-        crop,extractor=pending
-        feature=extractor.extract(crop)
+        sample,extractor=pending
+        # A shared tracker may already have computed this exact detection's vector.
+        feature=sample if extractor is None else extractor.extract(sample)
         if feature is None:
             raise ValueError('Appearance extraction failed for this crop')
         with self.lock:

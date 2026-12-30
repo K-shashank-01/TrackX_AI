@@ -46,7 +46,28 @@ curl.exe -L --fail -o ai_engine\models\osnet_ain_x1_0_msmt17.onnx "https://huggi
 Get-FileHash ai_engine\models\osnet_ain_x1_0_msmt17.onnx -Algorithm SHA256
 ```
 
-The expected SHA-256 for the OSNet file is `f11a8fa82c3980f13f563210ddf197346bbd8d1bd0dca364c4ad6c4e39794116`. The YOLO11n weights (`yolo11n.pt`) are downloaded by Ultralytics on first use if absent. For CUDA, compatible NVIDIA drivers, CUDA-enabled PyTorch and ONNX Runtime are required; the CPU setup does not guarantee real-time throughput.
+The expected SHA-256 for the OSNet file is `f11a8fa82c3980f13f563210ddf197346bbd8d1bd0dca364c4ad6c4e39794116`. Place trusted YOLO11n weights in the project root or use the setup command below. For CUDA, compatible NVIDIA drivers, CUDA-enabled PyTorch and ONNX Runtime are required.
+
+### Optional detector acceleration for Windows NVIDIA desktops
+
+Run once on the destination PC, with TrackX stopped, from the repository root. The tested setup uses the existing TrackX Python 3.11 CUDA 12 environment, Ultralytics 8.4.251, BoxMOT 26 and ONNX Runtime GPU. Allow several GB for NVIDIA libraries and build files. No camera inputs are needed. Use only trusted model files.
+
+```powershell
+$py = "$env:LOCALAPPDATA\TrackX-AI\venv311\Scripts\python.exe"
+& $py -m tools.setup_detectors
+```
+
+The setup downloads missing official Nano and Small weights and checks their hashes. It keeps existing weights, installs optional TensorRT 10 and ONNX packages under `%LOCALAPPDATA%\TrackX-AI\detectors\runtime` and builds FP16 engines locally for 640×640 with batches of 1–4. For PyTorch only, use `--weights-only`. Engines are specific to the GPU and runtime. Rebuild on each machine and after changing weights or runtime with `& $py -m tools.build_detectors yolo11n yolo11s`. No weights or engines are committed to Git.
+
+Restart TrackX, open **Recorded → Playback settings**, select **NVIDIA GPU**, then choose the detector and inference mode. Stop playback before changing settings. ByteTrack uses Nano PyTorch. BoT-SORT and Deep OC-SORT share one OSNet session and reuse current detection features when available. Tracking time includes this work. Separate ReID time counts additional appearance calls.
+
+To compare six detector configurations locally using generated inputs, run the command below. Use a new filename for each report.
+
+```powershell
+& $py -m tools.benchmark_detectors --models yolo11n yolo11s --inference pytorch fp16 tensorrt --batch 4 --frames 160 --warmup 5 --output benchmark-reports/detectors.json
+```
+
+This measures detector throughput only. For local detection precision and recall at IoU 0.5, supply `--annotations D:\Labels\people.json --images D:\Labels\images` using COCO person boxes and omit `--frames` to evaluate all eligible images. Keep private data outside synced folders. Use the same confidence and inputs for each comparison. Check identity switches and reacquisition separately using recorded playback. The dashboard benchmark includes the selected detector and inference mode.
 
 In a second terminal, install the frontend:
 
@@ -83,12 +104,18 @@ $env:TRACKX_RECORDINGS_DIR = 'D:\CCTV\Exports'
 
 This setting applies to launches from this shell. The recorded option skips phone and streaming service startup. The files stay on disk and are decoded locally. No DVR connection is required.
 
-1. In **Recorded**, enter one filename per camera, including the extension, for example `entrance.DAV`. Use one channel per export. MP4 and compatible DHAV recordings can be mixed. Keep the same camera order as your calibration.
+1. In **Recorded**, use **Import recordings** beside **Add camera** to replace the list with one or more DAV or MP4 files. **Browse** replaces a single camera. The picker opens on the PC running TrackX and requires Python Tk. It reads the selected files in place without copying them. You can skip the folder setting above when using the picker. Alternatively, enter filenames from the configured folder. Use one channel per export and check the camera order against your calibration. Reselect files after a restart.
 2. Select **Start playback**. Check each feed and select a clearly visible person. A calibration is optional for video tracking. Use site-specific calibration for map positions.
-3. Check the same visible event across recordings before relying on alignment. Each file starts at relative time zero. Export overlapping clips with matching start times. TrackX retains presentation intervals and rejects missing or non-increasing timestamps.
+3. Under **Import map**, select the calibration JSON alone or with the matching SVG. Selecting only an SVG previews it until you import its matching JSON or dismiss the preview. A failed import leaves the active map unchanged. Recheck any numbered fit pairs shown in the error, recalculate and export again. Check the same visible event across recordings before relying on alignment. Each file starts at relative time zero. Export overlapping clips with matching start times. TrackX preserves valid presentation intervals. When DAV timestamps repeat, go backward or disappear, TrackX estimates playback times from recent frame intervals or the declared rate (25 FPS fallback). It flags affected cameras and disables automatic cross-camera confirmation and position fusion for that run. The original files remain unchanged. MP4 timestamp checks remain strict.
 4. If a channel fails, check the camera number in the error. Try that file alone. If the recorder uses an encrypted or unsupported DAV variant, use its authorized local export tool to create a single-channel MP4. Renaming a file does not convert it. Keep originals, screenshots and diagnostic exports private.
 
-Start playback, pause at a clear person and click their box. To share the selected ID with another camera, visually verify the person and click that box; the match is marked as operator-confirmed. Clear the target to select someone else. The floor marker is estimated from the bottom of a detected box and may be absent where visibility or calibration is insufficient. The default preview samples one frame in five; full-frame processing is available in settings.
+### Align and evaluate recorded cameras
+
+- In **Recording sources → Align recording starts**, enter the seconds from the beginning of each file to the same event. For example, if a light turns on at 12.3 s in Camera 1 and 8.1 s in Camera 2, enter 12.3 and 8.1. Each feed displays its original file time. The scheduler subtracts the offsets for comparison. Check a second event later for drift. Manual offsets do not verify capture synchronization. Use measured timing JSON instead when available.
+- Start with **Every frame** for a short accuracy check. Compare **1 in 2 frames** for throughput on the same interval. Sampling one in five or ten frames can break track continuity. Recorded playback can slow down to process all requested samples.
+- Compare the regular tracker with **BoT-SORT (fixed CCTV)** for stationary cameras. This optional profile disables camera motion compensation and admits weaker detections, which may increase false tracks. It keeps the same appearance quality checks.
+- Pause on a clear person and click their box. Add a verified view from another angle when available. Green boxes are suggestions. Confirm the correct person visually before clicking in another feed. Clear the target to select someone else.
+- The map estimates location from the bottom of a tracked box. Check the reason under the map when no point appears. Check camera order, visible feet, aspect ratio and measured floor coverage. A box alone does not establish a valid ground position.
 
 The sample floor plan and calibration export are included. The recorded videos, model weights, downloaded datasets and generated outputs are excluded. Do not assume the sample calibration applies to different footage or camera positions. Provide measured synchronization and validation evidence before relying on automatic cross-camera confirmation or position fusion.
 

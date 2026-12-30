@@ -129,6 +129,8 @@ def start():
             raise HTTPException(409, 'Start or resume tracking before benchmarking.')
         mode = 'live' if playback.live_calibration is not None else 'recorded'
         context = dict(tracker=playback.tracker_name, device=playback.device,
+                       detector=getattr(playback,'detector','yolo11n'),
+                       inference=getattr(playback,'inference','pytorch'),
                        frame_stride=getattr(playback, 'frame_stride', None) if mode == 'recorded' else None,
                        frame_sizes_at_start={k: [v['width'], v['height']]
                                              for k, v in playback.cameras.items()},

@@ -12,15 +12,50 @@ type State = { camera_count?:number; mode?:"live"|"recorded"; tracker?:string; d
 type Floor = {loaded:boolean; floor_vertices?:number[][]; cameras:Record<string,string>; floor_image_available?:boolean; validation_warnings?:Record<string,string>};
 const cameraId = (number:number) => `CAM_${String(number).padStart(2,"0")}`;
 
+type Recording = {name:string; token?:string; trim?:string};
+type Preview = {name:string; svg:string; image:string};
+const detectorNames = {yolo11n:"YOLO11n · Nano", yolo11s:"YOLO11s · Small"};
+const inferenceNames = {pytorch:"PyTorch FP32",fp16:"PyTorch FP16",tensorrt:"TensorRT FP16"};
+type Detector = keyof typeof detectorNames;
+type Inference = keyof typeof inferenceNames;
+type Models = Record<Detector,{pytorch:boolean; tensorrt:boolean}>;
+const detectors = Object.keys(detectorNames) as Detector[];
+
+async function previewDrawing(file: File): Promise<Preview> {
+  if (file.size>1_000_000) throw new Error("Choose an SVG under 1 MB.");
+  const svg = await file.text();
+  if (svg.includes("<!")) throw new Error("Choose a floorplan.svg exported from Calibration.");
+  // Decode as an isolated image. Never insert imported markup into the dashboard.
+  const url=URL.createObjectURL(new Blob([svg], {type:"image/svg+xml"}));
+  try {
+    const image=new Image();
+    image.src=url;
+    await image.decode();
+    const canvas=document.createElement("canvas");
+    const scale=1200/Math.max(image.naturalWidth,image.naturalHeight);
+    canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));
+    canvas.height=Math.max(1,Math.round(image.naturalHeight*scale));
+    canvas.getContext("2d")!.drawImage(image,0,0,canvas.width,canvas.height);
+    return {name:file.name, svg, image:canvas.toDataURL()};
+  } catch {
+    throw new Error("Cannot display this SVG. Export the floor plan again from Calibration.");
+  } finally { URL.revokeObjectURL(url); }
+}
+
 export function RunPlayback() {
-  const [recordings, setFiles] = useState([1,2,3,4].map(i => `camera_${i}.mp4`));
+  const [recordings, setFiles] = useState<Recording[]>([1,2,3,4].map(i => ({name:`camera_${i}.mp4`})));
+  const [choosing,setChoosing]=useState(false);
   const [recordingError, setRecordingError] = useState("");
   const [tracker, setTracker] = useState("botsort");
   const [device, setDevice] = useState("cuda:0");
+  const [detector,setDetector] = useState<Detector>("yolo11n");
+  const [inference,setInference] = useState<Inference>("pytorch");
+  const [models,setModels] = useState<Models | null>();
+  const [modelRefresh,refreshModels] = useState(0);
   const [frameStride, setFrameStride] = useState(1);
   const [startTime, setStartTime] = useState(0);
   const [timing, setTiming] = useState<object | null>(null);
-  const [snapshot, setState] = useState<State | null>(null);
+  const [snapshot, setState] = useState<(State & {timing_repairs?:Record<string,number>; frame_stride?:number; detector?:Detector; inference?:Inference}) | null>(null);
 
   const [showLive,setShowLive] = useState(false);
   const active = snapshot?.state === "running" || snapshot?.state === "starting" || snapshot?.state === "stopping";
@@ -34,7 +69,29 @@ export function RunPlayback() {
     return 2;
   });
   const liveCount = live && active ? state?.camera_count ?? preferredCount : preferredCount;
-  const files = live ? Array<string>(liveCount).fill("") : recordings;
+  const files = live ? Array<string>(liveCount).fill("") :
+    active && state?.camera_count ? Array<string>(state.camera_count).fill("") : recordings.map(r=>r.name);
+  const offsets=recordings.map(file=>Number(file.trim??0));
+  const trimmed=offsets.some(value=>value>0);
+  const stride=active ? state?.frame_stride : frameStride;
+  useEffect(()=>{
+    if (live || active) return;
+    const controller=new AbortController();
+    setModels(undefined);
+    fetch(API+"/api/playback/detectors",{signal:controller.signal,cache:"no-store"})
+      .then(async response=>{
+        if (!response.ok) throw new Error();
+        const data=await response.json();
+        if (!detectors.every(key=>typeof data?.[key]?.pytorch==="boolean" && typeof data[key].tensorrt==="boolean")) throw new Error();
+        if (!controller.signal.aborted) setModels(data);
+      })
+      .catch(()=>{if (!controller.signal.aborted) setModels(null);});
+    return ()=>controller.abort();
+  },[live,active,modelRefresh]);
+  const gpu=device==="cuda:0";
+  const available=(model:Detector)=>models ? models[model].pytorch || (gpu && models[model].tensorrt) : model==="yolo11n";
+  const canStart=models ? (inference==="tensorrt" ? gpu && models[detector].tensorrt : models[detector].pytorch && (gpu || inference==="pytorch"))
+                         : detector==="yolo11n" && inference==="pytorch";
   useEffect(() => {
     if (active && live) setShowLive(true);
   }, [active,live]);
@@ -46,6 +103,7 @@ export function RunPlayback() {
   const [visited, setVisited] = useState(false);
   const [importing, setImporting] = useState(false);
   const [mapNotice, setMapNotice] = useState("");
+  const [preview,setPreview]=useState<Preview>();
   const [revision, setRevision] = useState(0);
   const [message, setMessage] = useState("Start playback and click a person while the video runs.");
 
@@ -80,10 +138,31 @@ export function RunPlayback() {
     await refresh();
     return data;
   };
+  const chooseRecordings = async (index?:number) => {
+    setChoosing(true);
+    setRecordingError("");
+    try {
+      const result=await request("/api/playback/choose",{multiple:index===undefined});
+      const selected:Recording[]=result.files;
+      if (selected.length) {
+        setFiles(old=>index===undefined ? selected : old.map((r,i)=>i===index?selected[0]:r));
+        setTiming(null);
+      }
+    } catch (error) {
+      setRecordingError(error instanceof Error ? error.message : "Could not open the file picker.");
+    } finally { setChoosing(false); }
+  };
   const start = async () => {
     setRecordingError("");
     try {
-      await request("/api/playback/start", {files, tracker, device, timing, frame_stride:frameStride, start_time_s:startTime});
+      if (!canStart) throw new Error("Check the detector, device and inference options in Playback settings. The selected model is unavailable.");
+      if (offsets.some(value=>!Number.isFinite(value) || value<0))
+        throw new Error("Enter a nonnegative number of seconds for each camera start.");
+      if (trimmed && timing) throw new Error("Clear measured timing before entering camera starts.");
+      await request("/api/playback/start", {
+        files:recordings.map(r=>r.name), tokens:recordings.map(r=>r.token??null), tracker, device, timing, detector, inference,
+        frame_stride:frameStride, start_time_s:startTime, ...(trimmed ? {start_offsets_s:offsets} : {})
+      });
       setMessage("Click the person you want to follow.");
     } catch (error) {
       setRecordingError(error instanceof Error ? error.message : "Could not start playback.");
@@ -123,16 +202,20 @@ export function RunPlayback() {
     try {
       const json = files.filter(file => /[.]json$/i.test(file.name));
       const svg = files.filter(file => /[.]svg$/i.test(file.name));
-      if (json.length !== 1 || svg.length > 1 || files.length !== json.length + svg.length)
-        throw new Error("Select one calibration JSON and optionally its matching SVG together.");
+      if (json.length > 1 || svg.length > 1 || files.length !== json.length + svg.length)
+        throw new Error("Choose one SVG, one calibration JSON, or a matching pair.");
+      const drawing=svg.length ? await previewDrawing(svg[0]) : preview;
+      setPreview(drawing);
+      if (!json.length) return;
       const data = JSON.parse(await json[0].text());
       if (!Array.isArray(data?.cameras)) throw new Error("Choose a camera calibration export.");
-      if (svg.length) data.floor_svg = await svg[0].text();
+      if (drawing) data.floor_svg = drawing.svg;
       await request(calibrationPath+"/import", data);
+      setPreview(undefined);
       setRevision(Date.now());
-      setMapNotice("Imported " + files.map(file => file.name).join(" + "));
+      setMapNotice("Imported " + [json[0].name,drawing?.name].filter(Boolean).join(" + "));
     } catch (error) {
-      setMapNotice(error instanceof Error ? error.message : "Invalid calibration file");
+      setMapNotice("Import failed. Active calibration unchanged.\n"+(error instanceof Error ? error.message : "Invalid calibration file"));
     } finally { setImporting(false); }
   };
   const vertices = floor?.floor_vertices || [];
@@ -151,8 +234,10 @@ export function RunPlayback() {
   const estimate = state?.provisional_position || held;
   const possible = Object.entries(state?.cameras || {}).filter(([,v]) => !v.ended && v.tracks.some(t => t.candidate_score !== undefined));
   const marker = location || estimate || last;
-  const trackerName = (name?:string) => name === "deepocsort" ? "Deep OC-SORT" : name === "bytetrack" ? "ByteTrack" : "BoT-SORT";
+  const trackerName = (name?:string) => name === "botsort_fixed" ? "BoT-SORT (fixed CCTV)" : name === "deepocsort" ? "Deep OC-SORT" : name === "bytetrack" ? "ByteTrack" : "BoT-SORT";
   const activeTracker = active && state?.tracker ? state.tracker : tracker;
+  const activeDetector = active ? state?.detector ?? "yolo11n" : detector;
+  const activeInference = active ? state?.inference ?? "pytorch" : inference;
   const seenAt = last && state?.cameras[last.camera_id]?.source_time_s;
   const elapsed = last && seenAt != null ? Math.max(0, Math.floor(seenAt - last.source_time_s)) : 0;
   const mapStatus = !selectedId ? "No one selected" :
@@ -160,7 +245,7 @@ export function RunPlayback() {
     held ? "Last possible sighting in " + cameraName(held.camera_id) + " (" + (held.age_s ?? 0).toFixed(1) + "s ago)" :
     estimate ? (estimate.status === "possible identity match" ? "Possible match in " : "Estimated location in ") + cameraName(estimate.camera_id) :
     last ? "Last seen in " + cameraName(last.camera_id) + (elapsed ? " (" + elapsed + "s ago)" : "") :
-    "Searching all cameras";
+    state?.target.memberships.length ? "Following · No map position" : "Searching all cameras";
   const origin = state?.target.selected_camera;
   const searching = origin ? "Looking for them again in " + cameraName(origin) + " and checking the other cameras." : "Searching all cameras.";
   const hint = !selectedId ? "Click a person in any camera to see their location." :
@@ -169,8 +254,6 @@ export function RunPlayback() {
     estimate?.status === "possible identity match" ? "The dot follows an unconfirmed match. Click the green box only if you recognize them." :
     possible.length ? "Possible match in " + possible.map(([id])=>cameraName(id)).join(", ") + ". Click the green box only if you recognize them." :
     location ? "The blue dot follows the person you picked." :
-    state?.position_reason?.includes("coverage") ? "They are visible outside the mapped area. Tracking continues." :
-    state?.position_reason?.includes("Checking") ? "Checking the new location before moving the dot." :
     last ? "Searching all cameras. The faded dot shows the last reliable location." :
     estimate ? "Their feet are hard to see, so this location is approximate." : searching;
   return <>
@@ -182,6 +265,7 @@ export function RunPlayback() {
           setCalibration(false);
           if (live !== Boolean(index)) {
             setMapNotice("");
+            setPreview(undefined);
             setMessage(index ? "Pair a phone and start live tracking." : "Start playback and select a person.");
           }
           setShowLive(Boolean(index));
@@ -202,7 +286,7 @@ export function RunPlayback() {
     <div className="workspace-heading">
       <div><h2>{live ? "Live cameras" : "Recorded playback"}</h2><p>{live ? "Select a person in a live feed. Use a fresh calibration for mounted phones." : "Click anyone in a recording to follow them across cameras."}</p></div>
       <div className="playback-controls">
-        {!live && !active && <button className="button button-primary" onClick={start}><span aria-hidden="true">&#9654;</span> Start playback</button>}
+        {!live && !active && <button disabled={choosing} className="button button-primary" onClick={start}><span aria-hidden="true">&#9654;</span> Start playback</button>}
         {!live && active && <button className="button button-primary" disabled={state?.state!=="running"} onClick={() => request("/api/playback/pause",{paused:!state?.paused}).catch(error => setMessage(error.message))}>{state?.paused ? "Resume" : "Pause"}</button>}
         {active && <button className="button button-quiet" onClick={() => request("/api/playback/stop").catch(error => setMessage(error.message))}>Stop</button>}
       </div>
@@ -212,23 +296,43 @@ export function RunPlayback() {
       <summary><span>Recording sources · DAV / MP4</span><span className="settings-chevron" aria-hidden="true">&#8964;</span></summary>
       <div className="settings-content">
         <div className="settings-section">
-          <p id="recording-help">Enter one filename per camera, including the extension, in calibration order. TrackX reads files locally from the configured recordings folder (default <code>sample-videos</code>).</p>
-          <p>For sensitive footage, set <code>TRACKX_RECORDINGS_DIR</code> to a folder outside OneDrive and other synced locations before launching TrackX.</p>
+          <p id="recording-help">Import recordings replaces the camera list. Check the order against your calibration. Use Browse to replace one file or type a filename from the configured folder. Files stay on this PC.</p>
           <div className="source-grid" style={{gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,220px),1fr))"}}>
-            {recordings.map((file,index) => <label key={index}>Camera {index+1}
-              <input value={file} aria-describedby="recording-help" autoComplete="off" autoCapitalize="none" spellCheck={false}
+            {recordings.map((file,index) => <div key={index} className="recording-row">
+              <label>Camera {index+1}{file.token && " · Selected"}
+              <input value={file.name} disabled={choosing} title={file.name} aria-describedby="recording-help" autoComplete="off" autoCapitalize="none" spellCheck={false}
                 placeholder={`camera_${index+1}.dav`} onChange={event => {
                   const name = event.currentTarget.value;
                   setRecordingError("");
-                  setFiles(old => old.map((v,i) => i===index ? name : v));
+                  setTiming(null);
+                  setFiles(old => old.map((v,i) => i===index ? {name} : v));
                 }} />
-            </label>)}
+              </label>
+              <button className="button button-quiet" aria-label={`Browse for Camera ${index+1}`} disabled={choosing} onClick={()=>void chooseRecordings(index)}>Browse</button>
+            </div>)}
           </div>
         </div>
         <div className="playback-controls">
-          <button className="button button-quiet" onClick={() => {setRecordingError(""); setFiles(old => [...old,`camera_${old.length+1}.mp4`]);}}>Add camera</button>
-          {recordings.length>1 && <button className="button button-quiet" onClick={() => {setRecordingError(""); setFiles(old => old.slice(0,-1));}}>Remove last camera</button>}
+          <button className="button button-primary" disabled={choosing} onClick={()=>void chooseRecordings()}>{choosing?"Choosing files…":"Import recordings"}</button>
+          <button className="button button-quiet" disabled={choosing} onClick={() => {setTiming(null); setRecordingError(""); setFiles(old => [...old,{name:`camera_${old.length+1}.mp4`}]);}}>Add camera</button>
+          {recordings.length>1 && <button className="button button-quiet" disabled={choosing} onClick={() => {setTiming(null); setRecordingError(""); setFiles(old => old.slice(0,-1));}}>Remove last camera</button>}
         </div>
+        <details className="validation-details start-offsets">
+          <summary>Align recording starts {trimmed ? "· Manual trim" : timing ? "· Measured timing" : "· Optional"}</summary>
+          <p id="offset-help">Find the same event in each file. Enter its time in seconds for each camera to start them together. This skips the opening seconds during playback only. Clock alignment remains unverified.</p>
+          {timing ? <button className="button button-quiet" onClick={()=>setTiming(null)}>Clear measured timing to enter starts</button> :
+          <div className="source-grid">{recordings.map((file,index)=>
+            <label key={index}>Camera {index+1} start (s)
+              <input type="number" min="0" step="any" inputMode="decimal" disabled={choosing} value={file.trim??"0"}
+                aria-describedby="offset-help" onChange={event=>{
+                  const trim=event.currentTarget.value;
+                  setRecordingError("");
+                  setFiles(old=>old.map((r,i)=>i===index ? {...r,trim} : r));
+                }} />
+            </label>
+          )}</div>}
+          {trimmed && <button className="text-button" onClick={()=>setFiles(old=>old.map(r=>({...r,trim:"0"})))}>Reset camera starts</button>}
+        </details>
       </div>
     </details>}
     {!live && !active && (recordingError || state?.error) &&
@@ -236,10 +340,21 @@ export function RunPlayback() {
     <div className="workspace-status">
       <div className="status-item"><span className={`status-indicator ${running ? "is-active" : ""}`} /><span>{state?.paused ? "Paused" : state?.state || "Waiting"}</span></div>
       {active && <span className="status-item">{trackerName(activeTracker)}</span>}
-      <div className="status-divider" /><strong>{!selectedId ? (active ? "Choose a person" : "Ready for tracking") : location ? mapStatus : possible.length ? "Possible match in " + possible.map(([id])=>cameraName(id)).join(", ") : "Searching all cameras"}</strong>
+      {active && !live && <span className="status-item">{activeDetector.toUpperCase()} · {inferenceNames[activeInference]}</span>}
+      {!live && stride && <span className="status-item">{stride===1 ? "Every frame" : `1 in ${stride} frames`}</span>}
+      <div className="status-divider" /><strong>{!selectedId ? (active ? "Choose a person" : "Ready for tracking") : location ? mapStatus : possible.length ? "Possible match in " + possible.map(([id])=>cameraName(id)).join(", ") : mapStatus}</strong>
       {selectedId && <button className="text-button clear-target" onClick={() => void clearTarget()}>Choose someone else</button>}
     </div>
 
+    {!live && stride!==undefined && stride>=5 &&
+      <div className="workspace-status sampling-warning" role="status">
+        Processing 1 in {stride} frames can miss people and break tracks. {active && "Stop playback first. "}Choose Every frame or 1 in 2 in Playback settings for tracking.
+      </div>}
+    {!live && state?.timing_repairs && Object.keys(state.timing_repairs).length>0 &&
+      <div className="workspace-status" role="status">
+        Estimated DAV timing for {Object.keys(state.timing_repairs).map(cameraName).join(", ")}.
+        Check camera alignment manually. Automatic cross-camera confirmation and position fusion are off.
+      </div>}
     <Diagnostics key={live ? "live" : "recorded"} live={live} running={running} count={files.length} hidden={calibration}/>
     <div className="workspace-layout">
       <div className="feed-area">
@@ -262,7 +377,7 @@ export function RunPlayback() {
                 return <button key={track.local_track_id} disabled={selected} className={`detection-box ${selected ? "is-selected" : match ? "is-match" : ""}`} title={selected ? "Following this person" : selectedId ? "Confirm this is the same person" : "Follow this person"} aria-label={`${selectedId ? 'Confirm match for' : 'Select'} person ${track.local_track_id} in ${camera}`} onPointerDown={e => { if (e.isPrimary && e.button === 0 && !selected) void select(track); }} onClick={e => { if (e.detail === 0 && !selected) void select(track); }} style={{left:`${x1/view.width*100}%`,top:`${y1/view.height*100}%`,width:`${(x2-x1)/view.width*100}%`,height:`${(y2-y1)/view.height*100}%`}}>{label && <span style={{top:y1/view.height>.10 ? "-24px" : "100%",left:x1/view.width>.6 ? "auto" : 0,right:x1/view.width>.6 ? 0 : "auto"}}>{label}</span>}</button>;
               })}
             </div></div> : <div className="feed-empty"><span className="feed-empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 5-3v10l-5-3"/></svg></span><strong>No video yet</strong><span>{live ? "Pair a phone and start streaming" : "Start playback to view this camera"}</span></div>}
-            {live && view && selectedId && <div className="reid-status">
+            {view && !view.ended && selectedId && <div className="reid-status">
               {member && current ? <><span>{member.association_method==="reacquired" ? "Reacquired" : "Following"} · {state?.target.reference_count}/10 verified views</span>
                   {current.reference_available && <button type="button" className="text-button" onClick={()=>void addReference(current)}>Add verified view</button>}</> :
                 member ? "Temporarily out of view. Checking for a return." : suggestion ?
@@ -286,10 +401,16 @@ export function RunPlayback() {
               if (chosen.length) void importFloor(chosen);
             }} />
         </label></div>
-        <p className="map-guide">{live && !active ? "Start live tracking to import a map for this session." : "Select the calibration JSON and optional matching SVG together."}</p>
+        <p className="map-guide">{live && !active ? "Start live tracking to import a map for this session." : "Preview an SVG or import calibration JSON. You can select both together."}</p>
         <div className="map-result" role="status">{mapNotice}</div>
+        {preview && <div className="drawing-preview">
+          <strong>Preview only · {preview.name}</strong>
+          <img src={preview.image} alt="Selected floor drawing preview" />
+          <p>Import the matching JSON to use this drawing for tracking.</p>
+          <button className="button button-quiet" disabled={importing} onClick={()=>setPreview(undefined)}>Dismiss preview</button>
+        </div>}
         <details className="map-check">
-          <summary>{verified} / {files.length} cameras validated</summary>
+          <summary>{floor?.loaded ? `Active map · ${verified} / ${files.length} cameras validated` : "No active calibration"}</summary>
           {files.map((_,i) => {
             const key = cameraId(i+1);
             return <p key={key}>Camera {i+1} · {floor?.validation_warnings?.[key] || floor?.cameras[key] || "No calibration"}</p>;
@@ -308,7 +429,8 @@ export function RunPlayback() {
           </svg> : <div className="map-empty">Import a floor map to get started</div>}
         </div>
         <div className="map-meta" aria-live="polite">{mapStatus}</div>
-        <div className="map-hint"><p>{live && !selectedId ? "Use Calibration to validate the current phone positions before importing." : hint}</p></div>
+        <div className="map-hint"><p>{selectedId && !location && state?.position_reason
+          ? state.position_reason : live && !selectedId ? "Use Calibration to validate the current phone positions before importing." : hint}</p></div>
       </aside>
     </div>
     <div className="workspace-footer"><span className={`footer-dot ${state?.error ? "is-error" : ""}`} /><span role="status">{state?.error ? `Error: ${state.error}` : message}</span><span className="footer-time" title={state?.time_quality || "Timing unknown"}>{!state?.time_quality ? "Timing unknown" : state.time_quality.includes("unverified") || state.time_quality.includes("not independently verified") ? "Timing unverified" : "Timing supplied"}</span></div>
@@ -323,8 +445,72 @@ export function RunPlayback() {
             {state?.target.global_track_id && view?.shadow_match?.reason && <small className="reference-action">Matching: {view.shadow_match.reason}</small>}
             {view?.tracks.filter(t => t.reference_available && state?.target.memberships.some(m => m.camera_id===camera && m.local_track_id===t.local_track_id)).map(t => <button className="text-button reference-action" key={`ref-${t.observation_id}`} onClick={() => void addReference(t)}>+ Add verified reference</button>)}
         </div>)}</details>{!live && <>
-        <p role="status">{active ? "In use: " + trackerName(activeTracker) + ". Stop playback to change tracker or device. Resume keeps the same tracker." : "Next playback: " + trackerName(tracker) + ". Choose a tracker before starting."}</p>
-        <div className="settings-section settings-inline"><label>Tracker<select disabled={active} value={activeTracker} onChange={e => setTracker(e.target.value)}><option value="botsort">BoT-SORT</option><option value="deepocsort">Deep OC-SORT</option><option value="bytetrack">ByteTrack</option></select></label><label>Device<select disabled={active} value={active && state?.device ? state.device : device} onChange={e => setDevice(e.target.value)}><option value="cpu">CPU</option><option value="cuda:0">NVIDIA GPU</option></select></label><label>Frame sampling (whole video)<select value={frameStride} onChange={e => setFrameStride(Number(e.target.value))}><option value={1}>Every frame</option><option value={5}>Preview: 1 in 5 frames</option><option value={10}>Faster: 1 in 10 frames</option></select></label><label>Start at (seconds)<input type="number" min="0" step="0.5" value={startTime} onChange={e => setStartTime(Number(e.target.value))} /></label><label className="file-control">Measured timing JSON<input type="file" accept=".json,application/json" onChange={e => { const file=e.target.files?.[0]; if (file) void file.text().then(text => { setTiming(JSON.parse(text)); setMessage("Timing loaded; alignment is still subject to verification."); }).catch(() => setMessage("Could not read timing JSON.")); }} /></label></div>
+        <p role="status">{active ? "Stop playback to change the model, tracker or device." : "For a fair comparison, benchmark the same interval after warm-up. Check missed people and identity changes alongside FPS."}</p>
+        <div className="settings-section settings-inline detector-settings">
+          <label>Tracker<select disabled={active} value={activeTracker} onChange={e => {
+            setTracker(e.target.value);
+            if (e.target.value==="bytetrack") {setDetector("yolo11n"); setInference("pytorch");}
+          }}><option value="botsort">BoT-SORT</option><option value="botsort_fixed">BoT-SORT (fixed CCTV)</option><option value="deepocsort">Deep OC-SORT</option><option value="bytetrack">ByteTrack</option></select></label>
+          <label>Device<select disabled={active} value={active && state?.device ? state.device : device} onChange={e => {
+            setDevice(e.target.value);
+            if (e.target.value==="cpu") setInference("pytorch");
+          }}><option value="cpu">CPU</option><option value="cuda:0">NVIDIA GPU</option></select></label>
+          <label>Detector<select disabled={active || tracker==="bytetrack" || !models} value={activeDetector} aria-describedby="detector-note" onChange={e=>{
+            const key=e.target.value as Detector;
+            setDetector(key);
+            if (!models?.[key].pytorch) setInference("tensorrt");
+            else if (inference==="tensorrt" && !models[key].tensorrt) setInference("pytorch");
+          }}>
+            {detectors.map(key=><option key={key} value={key} disabled={!active && !available(key)}>{detectorNames[key]}</option>)}
+          </select></label>
+          <label>Inference<select disabled={active || tracker==="bytetrack" || !models || !gpu} value={activeInference} aria-describedby="detector-note" onChange={e=>setInference(e.target.value as Inference)}>
+            <option value="pytorch" disabled={!active && !models?.[detector].pytorch}>{inferenceNames.pytorch}</option>
+            <option value="fp16" disabled={!active && !models?.[detector].pytorch}>{inferenceNames.fp16}</option>
+            <option value="tensorrt" disabled={!active && !models?.[detector].tensorrt}>{inferenceNames.tensorrt}</option>
+          </select></label>
+          {!active && <div className="detector-note" id="detector-note">
+            <span role="status">
+              {models===undefined ? "Checking local models…" : models===null ? "Could not check local models. Only Nano with PyTorch FP32 can be requested." :
+                <>
+                  {tracker==="bytetrack" ? "ByteTrack uses YOLO11n with PyTorch FP32. " : !gpu ? "Select NVIDIA GPU for FP16 or TensorRT. " : ""}
+                  {detectors.filter(key=>!models[key].pytorch).map(key=><span key={key}>Missing {key}.pt. </span>)}
+                  {tracker!=="bytetrack" && gpu && !models[detector].tensorrt && <>Build the {detector} TensorRT engine on this GPU to enable it. </>}
+                  {!canStart && <strong>Choose an available detector and inference mode before starting.</strong>}
+                </>}
+            </span>
+            <button type="button" className="text-button" disabled={models===undefined} onClick={()=>refreshModels(n=>n+1)}>Refresh models</button>
+          </div>}
+        </div>
+        <div className="settings-section settings-inline">
+          <label>Frame sampling (whole video)
+            <select disabled={active} value={stride??frameStride} onChange={e=>setFrameStride(Number(e.target.value))}>
+              <option value={1}>Every frame</option>
+              <option value={2}>1 in 2 frames</option>
+              <option value={5}>Preview · 1 in 5 frames</option>
+              <option value={10}>Preview · 1 in 10 frames</option>
+              {stride && ![1,2,5,10].includes(stride) && <option value={stride}>1 in {stride} frames</option>}
+            </select>
+          </label>
+          <label>{trimmed ? "Start after camera trims (seconds)" : "Start at (seconds)"}
+            <input type="number" min="0" step="0.5" value={startTime} disabled={active} onChange={e=>setStartTime(Number(e.target.value))} />
+          </label>
+          <label className="file-control">Measured timing JSON
+            <input type="file" accept=".json,application/json" disabled={active || trimmed || choosing} onChange={e=>{
+              const file=e.currentTarget.files?.[0];
+              e.currentTarget.value="";
+              if (!file) return;
+              setTiming(null);
+              void file.text().then(text=>{
+                const data=JSON.parse(text);
+                if (!data || Array.isArray(data) || typeof data!=="object") throw new Error();
+                setTiming(data);
+                setMessage("Timing loaded. Check camera alignment before tracking.");
+              }).catch(()=>setMessage("Could not read timing JSON."));
+            }} />
+            {trimmed && <span>Reset camera starts to import timing.</span>}
+          </label>
+          {timing && !active && <button className="text-button" onClick={()=>setTiming(null)}>Clear measured timing</button>}
+        </div>
         </>}
       </div>
     </details>
