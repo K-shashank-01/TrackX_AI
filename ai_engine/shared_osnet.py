@@ -17,6 +17,8 @@ class SharedOSNet(AppearanceExtractor):
         if device not in ('cpu', 'cuda', 'cuda:0'):
             raise ValueError('Shared OSNet expects cpu or cuda:0')
         super().__init__(model_path, device='cpu' if device == 'cpu' else 'cuda')
+        if device != 'cpu' and self.session.get_providers()[:1] != ['CUDAExecutionProvider']:
+            raise RuntimeError('OSNet could not start on CUDA. Check ONNX Runtime GPU and CUDA libraries or select CPU.')
         self._lock = Lock()
         # Bound activation memory independently of scene density. Older local
         # exports may have a fixed batch axis of one.

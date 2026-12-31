@@ -1,6 +1,7 @@
 """Shared selected-target processing for recorded PTS and asynchronous live batches."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from collections import deque
 from dataclasses import replace
 from datetime import datetime, timezone
 import heapq
@@ -116,6 +117,8 @@ class PlaybackController:
         self.state='idle'
         self.error=None
         self.cameras={}
+        self.calibration_frames={}
+        self.playback_samples=deque(maxlen=240)
         self.run_id=None
         self.filter=None
         self.position_target=None
@@ -210,6 +213,8 @@ class PlaybackController:
             self.camera_ids=tuple(paths)
             self.metrics.begin(self.run_id, 'live' if source is not None else 'recorded', self.camera_ids)
             self.state='starting'; self.error=None; self.cameras={}
+            self.calibration_frames={}
+            self.playback_samples.clear()
             self.time_verified=verified
             self.timing_repairs={}
             self.max_skew_s=max(skews) if verified else None
@@ -365,6 +370,40 @@ class PlaybackController:
             with self.lock: self.state='running'
             anchor=0 if live else time.monotonic()-queue[0][0]
             paused_at=None
+            group={}
+            originals={}
+            refill=[]
+            def publish():
+                nonlocal anchor
+                if not group: return
+                now=time.monotonic()
+                with self.lock:
+                    if not self.cameras:
+                        # Engine warm-up is not playback time. Don't race through
+                        # the opening seconds to compensate for model loading.
+                        anchor=now-group_start
+                    for view in group.values():
+                        view['_updated_monotonic']=now
+                    self.playback_samples.append((now,group_start))
+                    while len(self.playback_samples)>2 and now-self.playback_samples[0][0]>5:
+                        self.playback_samples.popleft()
+                    self.cameras.update(group)
+                    self.calibration_frames.update(originals)
+                    if self.target.global_id:
+                        self.snapshot()
+                group.clear()
+                originals.clear()
+            def refill_queue():
+                for cam in refill:
+                    try:
+                        idx,pts,image=read_next(cam)
+                        heapq.heappush(queue,(timeline(cam,pts),cam,idx,image,pts))
+                    except StopIteration:
+                        if cam in group:
+                            group[cam]['ended']=True
+                        else:
+                            with self.lock: self.cameras[cam]['ended']=True
+                refill.clear()
             while (live or queue) and not self.stop_flag.is_set():
                 if not queue:
                     batch=next(batches,None)
@@ -386,18 +425,19 @@ class PlaybackController:
                         epochs[camera]=item.epoch
                         heapq.heappush(queue,(item.timestamp,camera,item.sequence,item.image,item.timestamp))
                     if not queue: continue
-                if self.pause_flag.is_set():
+                if self.pause_flag.is_set() and not group:
                     if paused_at is None: paused_at=time.monotonic()
                     self.stop_flag.wait(.05); continue
                 if paused_at is not None:
                     anchor+=time.monotonic()-paused_at; paused_at=None
+                    with self.lock: self.playback_samples.clear()
                 stamp,camera,index,frame,video_time=heapq.heappop(queue)
-                delay=0 if live else anchor+stamp-time.monotonic()
+                delay=0 if live or group else anchor+stamp-time.monotonic()
                 while delay>0 and not self.stop_flag.is_set() and not self.pause_flag.is_set():
                     self.stop_flag.wait(min(delay,.05))
                     delay=anchor+stamp-time.monotonic()
                 if self.stop_flag.is_set(): break
-                if self.pause_flag.is_set():
+                if self.pause_flag.is_set() and not group:
                     heapq.heappush(queue,(stamp,camera,index,frame,video_time)); continue
                 processing_started=time.perf_counter()
                 tracker=trackers[camera]
@@ -582,7 +622,7 @@ class PlaybackController:
                     if ready:
                         for other,prior in confirmed.items():
                             if (not self.time_verified and other!=camera) or statuses.get(other)!='validated by supplied points': continue
-                            view=self.cameras.get(other)
+                            view=group.get(other) or self.cameras.get(other)
                             if view is None:
                                 if other in active and abs(stamp-prior.source_time_s)<=.05: joint_missing=True
                                 continue
@@ -652,33 +692,52 @@ class PlaybackController:
                     reasons=sorted({item['reference_reason'].replace('_',' ') for item in items if item['reference_reason']})
                     shadow={'status':'unresolved','reason':'; '.join(reasons) or ('checking appearance' if tracks else 'no person detected'),
                             'target_id':association_target,'sampled_at':stamp}
-                ok,jpeg=cv2.imencode('.jpg',frame,[int(cv2.IMWRITE_JPEG_QUALITY),75])
-                if not ok: raise ValueError(f'{camera}: could not encode preview')
                 h,w=frame.shape[:2]
-                with self.lock:
-                    self.cameras[camera]={'frame_id':index,'video_time_s':video_time,'source_time_s':stamp,'width':w,'height':h,
+                preview=frame
+                if not live and max(h,w)>960:
+                    ratio=960/max(h,w)
+                    preview=cv2.resize(frame,(max(1,round(w*ratio)),max(1,round(h*ratio))))
+                ok,jpeg=cv2.imencode('.jpg',preview,[int(cv2.IMWRITE_JPEG_QUALITY),75])
+                if not ok: raise ValueError(f'{camera}: could not encode preview')
+                view={'frame_id':index,'video_time_s':video_time,'source_time_s':stamp,'width':w,'height':h,
                         'image_base64':base64.b64encode(jpeg).decode('ascii'),'tracks':items,'shadow_match':shadow,
                         'processing_ms':(time.perf_counter()-processing_started)*1000,
                         '_updated_monotonic':time.monotonic()}
-                    if live: self.cameras[camera]['stream_epoch']=epochs[camera]
+                if live:
+                    view['stream_epoch']=epochs[camera]
+                    with self.lock: self.cameras[camera]=view
+                else:
+                    if not group: group_start=stamp
+                    group[camera]=view
+                    originals[camera]=frame
                 elapsed=source.now()-stamp if isinstance(source, LiveSource) else time.perf_counter()-processing_started
                 self.metrics.frame(camera, max(0.,elapsed)*1000, track_ms, reid_ms)
                 # Advance map history on video observations even without a polling browser.
-                if self.target.global_id and (not queue or queue[0][0]>stamp):
-                    self.snapshot()
-                if live: continue
-                try:
-                    next_index,next_time,next_frame=read_next(camera)
-                    heapq.heappush(queue,(timeline(camera,next_time),camera,next_index,next_frame,next_time))
-                except StopIteration:
-                    with self.lock: self.cameras[camera]['ended']=True
+                if live:
+                    if self.target.global_id and (not queue or queue[0][0]>stamp):
+                        self.snapshot()
+                    continue
+                refill.append(camera)
+                # Equal timestamps are already in order. Finish the set before
+                # waiting for any decoder to produce the next sample.
+                if queue and queue[0][0]==stamp:
+                    continue
+                if not queue or queue[0][0]-group_start>.025:
+                    publish()
+                refill_queue()
+                # Publish each aligned set as a unit. Preserve actual PTS and
+                # never hold one camera back waiting for an absent channel.
+                if group and (not queue or queue[0][1] in group or queue[0][0]-group_start>.025):
+                    publish()
             with self.lock:
                 self.state='stopped' if self.stop_flag.is_set() else 'finished'
                 if self.stop_flag.is_set():
+                    self.calibration_frames.clear()
                     self.target.clear(); self.cameras={}; self.trajectory=[]; self.last_position=None
         except Exception as error:
             with self.lock:
                 if self.stop_flag.is_set():
+                    self.calibration_frames.clear()
                     self.state='stopped'; self.target.clear(); self.cameras={}; self.trajectory=[]; self.last_position=None
                 else:
                     self.state='error'; self.error=f'{type(error).__name__}: {error}'
@@ -702,11 +761,18 @@ class PlaybackController:
         self.pause_flag.clear()
         with self.lock:
             if not self.thread or not self.thread.is_alive():
+                self.calibration_frames.clear()
                 self.target.clear(); self.cameras={}; self.trajectory=[]; self.last_position=None
                 self.state='stopped'
 
     def snapshot(self):
         with self.lock:
+            speed=None
+            if len(self.playback_samples)>1:
+                start,first=self.playback_samples[0]
+                end,last_stamp=self.playback_samples[-1]
+                if end-start>=1:
+                    speed=round((last_stamp-first)/(end-start),2)
             registry=self._map_view()
             from backend.identity.fusion import Position,fuse_positions
             target=self.target.snapshot()
@@ -884,6 +950,7 @@ class PlaybackController:
             return {'run_id':self.run_id,'state':self.state,'paused':self.pause_flag.is_set(),
                     'camera_count':len(self.camera_ids),
                     'frame_stride':getattr(self,'frame_stride',1),
+                    'playback_speed':speed,
                     'mode':'live' if self.live_calibration is not None else 'recorded',
                     'tracker':self.tracker_name,'device':self.device,
                     'detector':getattr(self,'detector','yolo11n'),'inference':getattr(self,'inference','pytorch'),

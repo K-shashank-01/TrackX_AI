@@ -55,7 +55,14 @@ class BoxMOTTracker:
                  (np.minimum(dets[:, 2], w) > np.maximum(dets[:, 0], 0)) &
                  (np.minimum(dets[:, 3], h) > np.maximum(dets[:, 1], 0)))
         dets = dets[valid]
-        features = self.shared_osnet.detection_features(frame, dets[:, :4])
+        # BoT-SORT's low-confidence pass is motion-only. Keep those rows
+        # aligned for association without computing or caching fake features.
+        high = getattr(self.tracker, 'track_high_thresh', 0.) if self.tracker_type != 'deepocsort' else 0.
+        use = dets[:,4] > high
+        from ai_engine.appearance_extractor import EMBEDDING_DIM
+        features = np.zeros((len(dets), EMBEDDING_DIM), dtype=np.float32)
+        if use.any():
+            features[use] = self.shared_osnet.detection_features(frame, dets[use,:4])
         # BoxMOT 26 accepts precomputed embeddings on canonical Detections.
         # Keep our copy independent of the tracker's feature smoothing.
         enriched = Detections(
@@ -69,7 +76,7 @@ class BoxMOTTracker:
             # Output column 7 indexes this update's input, not a track ID.
             index = int(row[7])
             if (row[6] == 0 and row[7] == index and 0 <= index < len(dets)
-                    and dets[index, 5] == 0):
+                    and use[index] and dets[index, 5] == 0):
                 self._appearances[int(row[4])] = features[index]
         return rows
 

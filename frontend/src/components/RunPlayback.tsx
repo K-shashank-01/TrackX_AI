@@ -55,7 +55,7 @@ export function RunPlayback() {
   const [frameStride, setFrameStride] = useState(1);
   const [startTime, setStartTime] = useState(0);
   const [timing, setTiming] = useState<object | null>(null);
-  const [snapshot, setState] = useState<(State & {timing_repairs?:Record<string,number>; frame_stride?:number; detector?:Detector; inference?:Inference}) | null>(null);
+  const [snapshot, setState] = useState<(State & {timing_repairs?:Record<string,number>; frame_stride?:number; playback_speed?:number|null; detector?:Detector; inference?:Inference}) | null>(null);
 
   const [showLive,setShowLive] = useState(false);
   const active = snapshot?.state === "running" || snapshot?.state === "starting" || snapshot?.state === "stopping";
@@ -223,6 +223,8 @@ export function RunPlayback() {
   const minX=Math.min(...xs), minY=Math.min(...ys), spanX=Math.max(...xs)-minX, spanY=Math.max(...ys)-minY;
   const scale = Math.min(380/spanX,240/spanY);
   const mapPoint = (x:number,y:number) => `${(400-spanX*scale)/2+(x-minX)*scale},${(260-spanY*scale)/2+(y-minY)*scale}`;
+  const timeline = Object.values(state?.cameras || {}).filter(v=>!v.ended).map(v=>v.source_time_s);
+  const spreadMs = timeline.length>1 ? Math.round(1000*(Math.max(...timeline)-Math.min(...timeline))) : null;
   const selectedId = state?.target.global_track_id;
   const verified = files.filter((_,i) => floor?.cameras[cameraId(i+1)]?.startsWith("validated")).length;
 
@@ -341,6 +343,8 @@ export function RunPlayback() {
       <div className="status-item"><span className={`status-indicator ${running ? "is-active" : ""}`} /><span>{state?.paused ? "Paused" : state?.state || "Waiting"}</span></div>
       {active && <span className="status-item">{trackerName(activeTracker)}</span>}
       {active && !live && <span className="status-item">{activeDetector.toUpperCase()} · {inferenceNames[activeInference]}</span>}
+      {!live && running && state?.playback_speed!=null && <span className="status-item" title="Video seconds processed per real second. 1× is real time.">{state.playback_speed.toFixed(2)}× playback</span>}
+      {!live && active && spreadMs!==null && <span className="status-item" title="Difference between displayed playback timestamps after start offsets. A shared event is still needed to verify camera clocks.">{spreadMs} ms timeline spread</span>}
       {!live && stride && <span className="status-item">{stride===1 ? "Every frame" : `1 in ${stride} frames`}</span>}
       <div className="status-divider" /><strong>{!selectedId ? (active ? "Choose a person" : "Ready for tracking") : location ? mapStatus : possible.length ? "Possible match in " + possible.map(([id])=>cameraName(id)).join(", ") : mapStatus}</strong>
       {selectedId && <button className="text-button clear-target" onClick={() => void clearTarget()}>Choose someone else</button>}
@@ -366,7 +370,7 @@ export function RunPlayback() {
           const current=member && view?.tracks.find(t=>t.local_track_id===member.local_track_id);
           const suggestion=view?.tracks.find(t=>t.candidate_score!==undefined);
           return <article className="feed-card" key={camera}>
-            <div className="feed-heading"><div className="feed-name"><span className="feed-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 5-3v10l-5-3"/></svg></span><div><strong>Camera {String(i).padStart(2,"0")}</strong></div></div><span className={`feed-status ${view && !view.ended ? "has-feed" : ""}`}><span />{live ? (active ? status?.state || "Waiting" : "Stopped") : view?.ended ? "Ended" : view ? `${view.video_time_s.toFixed(1)}s` : "Waiting"}</span></div>
+            <div className="feed-heading"><div className="feed-name"><span className="feed-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 5-3v10l-5-3"/></svg></span><div><strong>Camera {String(i).padStart(2,"0")}</strong></div></div><span title={!live && view ? `File time ${view.video_time_s.toFixed(2)} s` : undefined} className={`feed-status ${view && !view.ended ? "has-feed" : ""}`}><span />{live ? (active ? status?.state || "Waiting" : "Stopped") : view?.ended ? "Ended" : view ? `${view.source_time_s.toFixed(2)}s` : "Waiting"}</span></div>
             {view ? <div className="feed-image" style={{display:"flex",justifyContent:"center"}}><div style={{position:"relative",height:"100%",aspectRatio:`${view.width}/${view.height}`,maxWidth:"100%"}}><img alt={camera + (live ? " live feed" : " recording")} src={`data:image/jpeg;base64,${view.image_base64}`} />
               {view.tracks.map(track => {
                 const membership=state?.target.memberships.find(m => m.camera_id===camera && m.local_track_id===track.local_track_id);

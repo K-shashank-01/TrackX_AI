@@ -24,23 +24,17 @@
       if (!response.ok) throw Error("The dashboard is unavailable.");
       const state = await response.json();
       const image = new Image();
-      if (state.mode === "live") {
-        const fresh = await fetch(api + "/live/frame/" + camera, {
-          cache: "no-store", signal: AbortSignal.timeout(5000),
-        });
-        if (!fresh.ok) throw Error("No fresh frame. Check the live camera and try again.");
-        const url = URL.createObjectURL(await fresh.blob());
-        try {
-          image.src = url;
-          await image.decode();
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-      } else {
-        const frame = state.cameras?.[camera];
-        if (!frame?.image_base64) throw Error("Start playback for this camera or upload a frame.");
-        image.src = "data:image/jpeg;base64," + frame.image_base64;
+      const source = state.mode === "live" ? "live" : "playback";
+      const fresh = await fetch(api + "/" + source + "/frame/" + camera, {
+        cache: "no-store", signal: AbortSignal.timeout(5000),
+      });
+      if (!fresh.ok) throw Error("No frame available. Check this camera or upload a frame.");
+      const url = URL.createObjectURL(await fresh.blob());
+      try {
+        image.src = url;
         await image.decode();
+      } finally {
+        URL.revokeObjectURL(url);
       }
       if (slot !== cur()) return;
       note.textContent = "";

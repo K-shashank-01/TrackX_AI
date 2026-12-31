@@ -52,8 +52,9 @@ class Detector:
                 options["quantize"] = 16
             else:
                 options["half"] = True
-        # Same input shape across backends, including mixed source aspect ratios.
-        options["rect"] = False
+        # TensorRT has fixed spatial dimensions. PyTorch can skip unused padding
+        # on equal-sized landscape frames (e.g. 384x640 instead of 640x640).
+        options["rect"] = self.inference != "tensorrt"
         return self.model.predict(frames, **options)
 
 

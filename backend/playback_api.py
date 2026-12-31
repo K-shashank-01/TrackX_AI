@@ -175,6 +175,20 @@ def state():
     return playback.snapshot()
 
 
+@router.get('/frame/{camera}', dependencies=[Depends(dashboard_only)])
+def recorded_frame(camera: str):
+    """Encode a full-resolution calibration still only on explicit request."""
+    import cv2
+    with playback.lock:
+        frame=playback.calibration_frames.get(camera)
+    if frame is None:
+        raise HTTPException(404, 'Start recorded playback for this camera first.')
+    ok,jpeg=cv2.imencode('.jpg',frame,[cv2.IMWRITE_JPEG_QUALITY,95])
+    if not ok:
+        raise HTTPException(503,'Cannot encode calibration frame')
+    return Response(jpeg.tobytes(),media_type='image/jpeg',headers={'Cache-Control':'no-store'})
+
+
 @router.post('/pause')
 def pause(data: PausePlayback):
     playback.pause(data.paused)

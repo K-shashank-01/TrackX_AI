@@ -49,6 +49,25 @@ class SharedOSNetTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.shared.detection_features(self.image,self.boxes)
 
+    def test_low_rows_reach_motion_pass_without_costing_an_embedding(self):
+        import torch
+        class Tracker:
+            track_low_thresh=.1
+            track_high_thresh=.4
+
+            def update(self, enriched, frame):
+                self.features=enriched.embeddings
+                return SimpleNamespace(to_aabb_rows=lambda:torch.tensor([
+                    [0,0,50,100,1,.2,0,0],[50,0,100,100,2,.9,0,1]]))
+        structures=SimpleNamespace(Boxes=lambda x:x,Detections=SimpleNamespace)
+        self.enterContext(patch.dict('sys.modules',{'boxmot.structures':structures}))
+        tracker=BoxMOTTracker('C1',tracker_factory=Tracker,shared_osnet=self.shared)
+        tracks=tracker.update(self.image,[[0,0,50,100,.2,0],[50,0,100,100,.9,0]],0)
+        self.assertEqual(len(tracks),2)
+        self.assertEqual(len(self.session.run.call_args.args[1]['crops']),1)
+        self.assertIsNone(tracker.appearance_for(1))
+        self.assertIsNotNone(tracker.appearance_for(2))
+
     def test_detection_index_is_local_to_camera_and_update(self):
         import torch
 
